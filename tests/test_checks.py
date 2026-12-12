@@ -1285,3 +1285,33 @@ class TestE008ProductionPosture:
             "without adding 'boundary.E008' to SILENCED_SYSTEM_CHECKS in the same "
             "change (BR-CHK-001)"
         )
+
+
+class TestE010BoundaryDatabases:
+    """boundary.E010: BOUNDARY_DATABASES names only configured aliases (BR-CTX-011)."""
+
+    def _e010(self):
+        return [e for e in check_boundary_configuration(None) if e.id == "boundary.E010"]
+
+    def test_unset_is_silent(self, settings):
+        if hasattr(settings, "BOUNDARY_DATABASES"):
+            del settings.BOUNDARY_DATABASES
+        assert self._e010() == []
+
+    def test_configured_aliases_are_silent(self, settings):
+        settings.BOUNDARY_DATABASES = ["default"]
+        assert self._e010() == []
+
+    def test_a_single_string_is_accepted(self, settings):
+        settings.BOUNDARY_DATABASES = "default"
+        assert self._e010() == []
+
+    def test_unknown_alias_is_an_error_naming_it(self, settings):
+        settings.BOUNDARY_DATABASES = ["default", "analyitcs"]
+        errors = self._e010()
+        assert len(errors) == 1
+        assert "'analyitcs'" in errors[0].msg
+
+    def test_non_string_entries_are_an_error(self, settings):
+        settings.BOUNDARY_DATABASES = ["default", 3]
+        assert len(self._e010()) == 1

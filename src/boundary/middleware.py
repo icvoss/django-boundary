@@ -13,7 +13,7 @@ from django.utils.deprecation import MiddlewareMixin
 from django.utils.module_loading import import_string
 
 from boundary.conf import boundary_settings
-from boundary.context import TenantContext, _ensure_atomic
+from boundary.context import TenantContext
 from boundary.exceptions import TenantInactiveError, TenantResolutionError
 from boundary.signals import tenant_resolution_failed, tenant_resolved
 
@@ -131,15 +131,15 @@ class TenantMiddleware(MiddlewareMixin):
         if request_attr and request_attr != "tenant":
             setattr(request, request_attr, tenant)
 
-        with _ensure_atomic():
-            token = TenantContext.set(tenant)
-            request._boundary_token = token
-            try:
-                response = self.get_response(request)
-            finally:
-                TenantContext.clear(token)
-
-        return response
+        #
+        # The wrap and the set are delegated to TenantContext.using(), the
+        # same public entry point other packages' middleware is told to use
+        # (BR-CTX-011), so there is one implementation of "open atomic on
+        # every alias the variable is set on, then set it". That covers the
+        # tenant's regional alias and every alias in BOUNDARY_DATABASES, not
+        # only "default" (BR-CTX-009 step 4).
+        with TenantContext.using(tenant):
+            return self.get_response(request)
 
     def _handle_inactive_tenant(self, request, tenant, exc):
         """Return the response for an inactive tenant.

@@ -75,8 +75,53 @@ def check_boundary_configuration(app_configs, **kwargs):
     errors.extend(_check_db_session_var_disabled_with_rls_enabled())
     errors.extend(_check_adopted_tables())
     errors.extend(_check_tenant_scoped_uniqueness())
+    errors.extend(_check_databases_setting())
 
     return errors
+
+
+def _check_databases_setting():
+    """E010: every alias in BOUNDARY_DATABASES must be configured (BR-CTX-011).
+
+    An alias that is not in ``DATABASES`` has no connection to set the tenant
+    session variable on, so the context layer would skip it quietly (the
+    same tolerance a regional alias gets). For an alias the project has
+    declared as carrying RLS-scoped tables, that quiet skip is a typo that
+    leaves RLS with an empty tenant variable, so it fails at startup.
+    """
+    from django.conf import settings
+
+    raw = getattr(settings, "BOUNDARY_DATABASES", None)
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    try:
+        aliases = list(raw)
+    except TypeError:
+        aliases = None
+    if aliases is None or not all(isinstance(alias, str) for alias in aliases):
+        return [
+            Error(
+                "BOUNDARY_DATABASES must be a list of database alias strings.",
+                hint="For example BOUNDARY_DATABASES = ['default', 'analytics'].",
+                id="boundary.E010",
+            )
+        ]
+    configured = set(getattr(settings, "DATABASES", {}) or {})
+    missing = [alias for alias in aliases if alias not in configured]
+    if not missing:
+        return []
+    return [
+        Error(
+            f"BOUNDARY_DATABASES names {', '.join(repr(a) for a in missing)}, which is not configured in DATABASES.",
+            hint=(
+                "Every alias in BOUNDARY_DATABASES gets the tenant session variable. "
+                "Fix the alias name, or add the database to DATABASES."
+            ),
+            id="boundary.E010",
+        )
+    ]
 
 
 def _check_tenant_model():

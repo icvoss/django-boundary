@@ -82,19 +82,16 @@ The third argument to `set_config` is `true`, which scopes the setting to the cu
 
 ### Why the atomic wrapper
 
-Because `set_config(..., true)` is transaction-scoped, the middleware always wraps the downstream call in a transaction it controls, when `BOUNDARY_WRAP_ATOMIC` is `True` (the default), using `context._ensure_atomic()`:
+Because `set_config(..., true)` is transaction-scoped, the middleware always wraps the downstream call in a transaction it controls, when `BOUNDARY_WRAP_ATOMIC` is `True` (the default). Since 1.3.0 it does this through the same public entry point other code uses, `TenantContext.using()`:
 
 ```python
-with _ensure_atomic():
-    token = TenantContext.set(tenant)
-    request._boundary_token = token
-    try:
-        response = self.get_response(request)
-    finally:
-        TenantContext.clear(token)
+with TenantContext.using(tenant):
+    return self.get_response(request)
 ```
 
-`_ensure_atomic()` opens `transaction.atomic()` only if no transaction is already open on the connection (`connection.in_atomic_block` is `False`); if one is already open it is a no-op, so nested use never adds an unnecessary savepoint.
+`using()` opens `transaction.atomic()` on every alias the session variable is set on (`default`, every alias in `BOUNDARY_DATABASES`, and the tenant's regional alias), and only where no transaction is already open on that connection (`connection.in_atomic_block` is `False`); if one is already open it is a no-op, so nested use never adds an unnecessary savepoint. Before 1.3.0 the middleware opened its block on `default` only, so the variable it set on a tenant's regional connection ended with its own autocommit statement.
+
+If you write your own middleware that picks a tenant, use the same call. See [Enter tenant context from your own code](../how-to/enter-tenant-context-from-your-own-code.md).
 
 Earlier versions (0.5.3 and before) skipped this wrap whenever the default database already had `ATOMIC_REQUESTS = True`, on the assumption that Django's own ATOMIC_REQUESTS transaction would already cover `TenantContext.set()`. That assumption was wrong: Django's `ATOMIC_REQUESTS` wraps the *view* (`BaseHandler.make_view_atomic`), not the middleware chain, so at the point the middleware called `TenantContext.set()` no transaction had opened yet. The `set_config(..., true)` call was therefore transaction-local to nothing and silently discarded before the view's transaction ever began, leaving the PostgreSQL session variable empty while `TenantContext.get()` still reported the tenant correctly. Under `FORCE ROW LEVEL SECURITY` this fails closed (the policy evaluates against a NULL session variable and returns no rows), not as a data leak, but it silently disabled the RLS defence-in-depth layer for every request served with `ATOMIC_REQUESTS = True` on the default database. If you are upgrading from 0.5.3 or earlier and ran with `ATOMIC_REQUESTS = True`, your RLS policies were not seeing the tenant session variable during requests: application-level scoping (the tenant-aware manager, `TenantContext.require()`) was unaffected, but the database-level second line of defence was not applying. Upgrading resolves this with no configuration change required.
 

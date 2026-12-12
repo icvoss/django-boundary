@@ -155,6 +155,31 @@ class _Settings:
         return _setting("BOUNDARY_FUNCTION_LEAKPROOF", False)
 
     @property
+    def DATABASES(self):  # noqa: N802
+        """Database aliases that carry tenant-scoped tables under RLS (BR-CTX-011).
+
+        The tenant session variable is set, and an atomic block is opened, on
+        every alias named here, plus the caller's ``using`` alias and the
+        tenant's regional alias (BR-CTX-009). Defaults to ``["default"]``,
+        which is the behaviour before the setting existed. A project whose
+        router sends tenant-scoped queries to a second PostgreSQL alias (an
+        analytics database, a read replica) names it here, or RLS on that
+        alias sees an empty tenant variable.
+
+        Returned as a list of strings with duplicates removed, order kept.
+        """
+        value = _setting("BOUNDARY_DATABASES", None)
+        if value is None:
+            return ["default"]
+        if isinstance(value, str):
+            value = [value]
+        aliases = []
+        for alias in value:
+            if alias not in aliases:
+                aliases.append(alias)
+        return aliases
+
+    @property
     def REGIONS(self):  # noqa: N802
         return _setting("BOUNDARY_REGIONS")
 

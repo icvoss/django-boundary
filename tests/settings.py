@@ -79,6 +79,16 @@ DATABASES = {
     },
 }
 
+if not _SQLITE_LEG:
+    # A second PostgreSQL alias on the same test database, through its own
+    # connection (BR-CTX-011). The multi-database tests name it in
+    # BOUNDARY_DATABASES, or make it a tenant's regional alias, and read the
+    # tenant session variable on it from inside a view. MIRROR keeps the
+    # runner from creating a second test database: the alias gets the
+    # default test database's name but a separate session, which is what
+    # the tests need, since set_config() is per session.
+    DATABASES["rls_secondary"] = {**_DEFAULT_ALIAS, "TEST": {"MIRROR": "default"}}
+
 MIGRATION_MODULES = {
     "boundary": None,
     "boundary_testapp": None,
