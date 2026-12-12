@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 
 from boundary.conf import boundary_settings, get_tenant_model
 
@@ -17,39 +18,124 @@ logger = logging.getLogger("boundary.resolvers")
 
 # ── Resolver Cache ────────────────────────────────────────────
 
-_cache: dict[str, tuple[object, float]] = {}
+# Each entry is (tenant, monotonic time cached, shared generation at lookup).
+_cache: dict[str, tuple[object, float, object]] = {}
 _cache_lock = threading.Lock()
+
+#: The key in the shared cache (BOUNDARY_RESOLVER_CACHE_SHARED) whose value
+#: changes on every invalidation. One key for every tenant: tenant writes are
+#: rare, and a single key keeps a cache hit to one shared read.
+_SHARED_GENERATION_KEY = "boundary:resolver-cache:generation"
+
+#: The shared generation read when a key missed, before the resolver's
+#: database lookup, keyed by cache key. _cache_set stores THIS value rather
+#: than one read after the lookup, so an invalidation that lands between the
+#: lookup and the store marks the entry stale instead of blessing it.
+_miss_generation: ContextVar[dict[str, object] | None] = ContextVar("boundary_resolver_miss_generation", default=None)
+
+#: Sentinel for "the shared cache could not be read": never equal to anything,
+#: so an entry stored or checked under it is treated as stale (fail closed to
+#: a database lookup, not open to a possibly stale tenant).
+_UNKNOWN = object()
+
+
+def _shared_cache():
+    alias = boundary_settings.RESOLVER_CACHE_SHARED
+    if not alias:
+        return None
+    from django.core.cache import caches
+
+    return caches[alias]
+
+
+def _shared_generation() -> object:
+    """Current shared generation, ``None`` when unset, ``_UNKNOWN`` on error."""
+    shared = _shared_cache()
+    if shared is None:
+        return None
+    try:
+        return shared.get(_SHARED_GENERATION_KEY)
+    except Exception:
+        logger.warning(
+            "Could not read the shared resolver cache generation; resolving from the database",
+            exc_info=True,
+        )
+        return _UNKNOWN
+
+
+def _bump_shared_generation() -> None:
+    shared = _shared_cache()
+    if shared is None:
+        return
+    try:
+        shared.set(_SHARED_GENERATION_KEY, uuid.uuid4().hex, timeout=None)
+    except Exception:
+        logger.warning(
+            "Could not publish a resolver cache invalidation to the shared cache; "
+            "other processes keep their cached tenant until BOUNDARY_RESOLVER_CACHE_TTL lapses",
+            exc_info=True,
+        )
 
 
 def _cache_get(key: str) -> object | None:
-    """Return cached tenant or None if missing/expired."""
+    """Return cached tenant or None if missing, expired or invalidated elsewhere."""
     with _cache_lock:
         entry = _cache.get(key)
-        if entry is None:
-            return None
-        tenant, ts = entry
-        if time.monotonic() - ts > boundary_settings.RESOLVER_CACHE_TTL:
-            del _cache[key]
-            return None
-        return tenant
+    if entry is not None:
+        tenant, ts, generation = entry
+        fresh = time.monotonic() - ts <= boundary_settings.RESOLVER_CACHE_TTL
+        if fresh and _shared_cache() is not None:
+            current = _shared_generation()
+            fresh = generation is not _UNKNOWN and current is not _UNKNOWN and current == generation
+        if fresh:
+            return tenant
+        with _cache_lock:
+            if _cache.get(key) is entry:
+                del _cache[key]
+    # A miss: record the generation now, before the caller's database lookup.
+    if _shared_cache() is not None:
+        pending = dict(_miss_generation.get() or {})
+        pending[key] = _shared_generation()
+        _miss_generation.set(pending)
+    return None
 
 
 def _cache_set(key: str, tenant: object) -> None:
     """Cache a resolved tenant, evicting oldest if at capacity."""
+    generation = None
+    if _shared_cache() is not None:
+        pending = _miss_generation.get() or {}
+        generation = pending[key] if key in pending else _shared_generation()
+        if key in pending:
+            remaining = dict(pending)
+            del remaining[key]
+            _miss_generation.set(remaining)
     with _cache_lock:
         if len(_cache) >= boundary_settings.RESOLVER_CACHE_SIZE and key not in _cache:
             oldest_key = min(_cache, key=lambda k: _cache[k][1])
             del _cache[oldest_key]
-        _cache[key] = (tenant, time.monotonic())
+        _cache[key] = (tenant, time.monotonic(), generation)
 
 
 def _cache_invalidate(tenant) -> None:
-    """Remove all cache entries for a given tenant."""
+    """Remove all cache entries for a given tenant, here and (if shared) everywhere.
+
+    The local eviction is immediate. With ``BOUNDARY_RESOLVER_CACHE_SHARED``
+    set, the shared generation also changes, so every other process treats
+    its entries as stale on their next read. Inside a transaction the shared
+    change waits for commit: published earlier, another process could miss,
+    read the still-committed old row, and cache it under the new generation.
+    """
     tenant_pk = tenant.pk if hasattr(tenant, "pk") else tenant
     with _cache_lock:
-        keys_to_remove = [k for k, (t, _) in _cache.items() if hasattr(t, "pk") and t.pk == tenant_pk]
+        keys_to_remove = [k for k, (t, _, _) in _cache.items() if hasattr(t, "pk") and t.pk == tenant_pk]
         for k in keys_to_remove:
             del _cache[k]
+    if _shared_cache() is not None:
+        from django.db import transaction
+
+        state = getattr(tenant, "_state", None)
+        transaction.on_commit(_bump_shared_generation, using=getattr(state, "db", None) or "default")
 
 
 def _cache_clear() -> None:

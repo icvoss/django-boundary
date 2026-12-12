@@ -245,7 +245,23 @@ Time-to-live in seconds for resolver cache entries. After this period, the next 
 
 **When to change it:** Lower for deployments where tenant metadata (slug, active status) changes frequently and you need near-real-time invalidation beyond signal-based eviction. Raise to reduce DB load in stable, high-traffic deployments.
 
-**Trade-off:** A long TTL means a tenant deactivated in the database will continue to resolve successfully until the cache entry expires or the tenant is saved (which triggers signal-based eviction). Signal-based eviction fires within the same process only.
+**Trade-off:** A long TTL means a tenant deactivated in the database will continue to resolve successfully until the cache entry expires or the tenant is saved (which triggers signal-based eviction). Without `BOUNDARY_RESOLVER_CACHE_SHARED`, signal-based eviction fires within the same process only, so in a multi-worker deployment **a suspended or deactivated tenant keeps resolving in every other worker for up to this many seconds**. Set `BOUNDARY_RESOLVER_CACHE_SHARED` to close that window, or lower the TTL. A queryset `.update()` fires no signal in any process; call `TenantContext.invalidate_cache(tenant)` after one.
+
+---
+
+### `BOUNDARY_RESOLVER_CACHE_SHARED`
+
+| | |
+|---|---|
+| **Type** | `str` or `None` |
+| **Default** | `None` |
+| **Added** | 1.4.0 |
+
+The alias of a shared backend in `CACHES` (Redis, Memcached, database) used to invalidate every process's resolver cache at once. Each invalidation (tenant save or delete, or `TenantContext.invalidate_cache()`) writes a new generation value to that cache after the surrounding transaction commits; every process compares its entries against the current generation on each cache hit and treats older ones as stale. That costs one shared-cache read per cached resolution.
+
+**When to change it:** in any multi-process deployment where suspending or deactivating a tenant must take effect on the next request rather than after `BOUNDARY_RESOLVER_CACHE_TTL`. Do not point it at `LocMemCache`: that backend is itself per process and shares nothing.
+
+**Failure behaviour:** if the shared cache cannot be read, the resolver treats the entry as stale and queries the database (fail closed), logging a warning. If an invalidation cannot be written, it logs a warning and other processes fall back to the TTL. `boundary.E011` fails at startup if the alias is not in `CACHES`.
 
 ---
 
@@ -426,7 +442,7 @@ The field on the tenant model that stores the region key. The value must match a
 
 ## Caching
 
-See `BOUNDARY_RESOLVER_CACHE_SIZE` and `BOUNDARY_RESOLVER_CACHE_TTL` in the [Resolution](#resolution) section above.
+See `BOUNDARY_RESOLVER_CACHE_SIZE`, `BOUNDARY_RESOLVER_CACHE_TTL` and `BOUNDARY_RESOLVER_CACHE_SHARED` in the [Resolution](#resolution) section above.
 
 ---
 
@@ -523,6 +539,7 @@ Silencing by ID is the documented way to record this, because it is a line in a 
 | `BOUNDARY_SESSION_KEY` | `"boundary_tenant_id"` | No |
 | `BOUNDARY_RESOLVER_CACHE_SIZE` | `1000` | No |
 | `BOUNDARY_RESOLVER_CACHE_TTL` | `60` | No |
+| `BOUNDARY_RESOLVER_CACHE_SHARED` | `None` | No |
 | `BOUNDARY_DB_SESSION_VAR` | `"app.current_tenant_id"` | No |
 | `BOUNDARY_ADMIN_FLAG_VAR` | `"app.boundary_admin"` | No |
 | `BOUNDARY_FUNCTION_LEAKPROOF` | `False` | No |
