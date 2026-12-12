@@ -19,6 +19,20 @@ All notable changes to django-boundary are documented here.
 - **`boundary.E011` system check.** Fails when `BOUNDARY_RESOLVER_CACHE_SHARED`
   names an alias that is not in `CACHES`.
 
+### Security
+
+- **Supply-chain gate** (readiness plan G3): Ruff's `S` (flake8-bandit) rules
+  now run in the lint job, a `pip-audit` job audits the dev environment on
+  every PR, and Dependabot tracks pip and GitHub Actions. The six existing
+  `S608` hits build SQL from `_meta.db_table` identifiers with values
+  parameterised; each carries a `noqa` naming why.
+- **Threat model** (readiness plan G1): `docs/explanation/threat-model.md`
+  lists assets, trust boundaries, attacker capabilities and the test that
+  falsifies each of 16 controls, plus the accepted limits (among them, that
+  `JWTClaimResolver` does not verify signatures).
+- **SECURITY.md supported-versions table** said 0.6.x; it now names the
+  latest 1.x minor.
+
 ### Deprecated
 
 - **Recognition of `icv_tenants.middleware.TenantContextMiddleware` and

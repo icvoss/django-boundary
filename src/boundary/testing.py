@@ -125,7 +125,7 @@ def provision_rls_test_role(
     *,
     bootstrap_connection_params: dict,
     role: str = "icv_app",
-    password: str = "icv_dev",
+    password: str = "icv_dev",  # noqa: S107 (test-only role, documented default)
     database: str | None = None,
 ) -> dict:
     """Provision a plain, non-BYPASSRLS role for RLS-enforcement tests.

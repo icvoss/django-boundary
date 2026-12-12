@@ -994,7 +994,7 @@ class AdoptTenantApp(migrations.operations.base.Operation):
             return
 
         schema_editor.execute(f'ALTER TABLE "{table}" ADD COLUMN tenant_id {pg_type} NULL')
-        cursor.execute(f'UPDATE "{table}" SET tenant_id = %s', [self.backfill_tenant])
+        cursor.execute(f'UPDATE "{table}" SET tenant_id = %s', [self.backfill_tenant])  # noqa: S608 (db_table identifier)
         updated = cursor.rowcount
 
         # The affected-row count must equal the count the refusal probe read.
