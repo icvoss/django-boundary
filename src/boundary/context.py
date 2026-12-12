@@ -430,7 +430,13 @@ class TenantContext:
 
     @staticmethod
     def invalidate_cache(tenant) -> None:
-        """Remove cache entries for the given tenant from the resolver LRU."""
+        """Remove cache entries for the given tenant from the resolver LRU.
+
+        Evicts this process's entries now. With
+        ``BOUNDARY_RESOLVER_CACHE_SHARED`` set, also tells every other process,
+        once the surrounding transaction commits. Call it after a queryset
+        ``.update()`` to a tenant, which fires no ``post_save`` signal.
+        """
         from boundary.resolvers import _cache_invalidate
 
         _cache_invalidate(tenant)

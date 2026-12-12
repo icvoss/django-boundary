@@ -132,6 +132,19 @@ class _Settings:
         return _setting("BOUNDARY_RESOLVER_CACHE_TTL", 60)
 
     @property
+    def RESOLVER_CACHE_SHARED(self):  # noqa: N802
+        """Alias in ``CACHES`` used to invalidate resolver caches across processes.
+
+        ``None`` (the default) keeps the resolver cache purely process-local:
+        an invalidation reaches only the process that made it, and other
+        workers serve their cached tenant until ``BOUNDARY_RESOLVER_CACHE_TTL``
+        lapses (readiness plan SEC-11). Naming a shared backend (Redis,
+        Memcached, database) makes every invalidation visible to every
+        worker on its next request.
+        """
+        return _setting("BOUNDARY_RESOLVER_CACHE_SHARED", None)
+
+    @property
     def DB_SESSION_VAR(self):  # noqa: N802
         return _setting("BOUNDARY_DB_SESSION_VAR", "app.current_tenant_id")
 

@@ -386,7 +386,8 @@ def row_count(cursor, table: str) -> int:
     quoted rather than parameterised because a table name is an identifier,
     not a value; it reaches here from the model's own ``_meta.db_table``.
     """
-    cursor.execute(f'SELECT COUNT(*) FROM "{table}"')
+    # Identifier from _meta.db_table, not request data (see docstring).
+    cursor.execute(f'SELECT COUNT(*) FROM "{table}"')  # noqa: S608
     return cursor.fetchone()[0]
 
 

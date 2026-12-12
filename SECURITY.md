@@ -4,9 +4,13 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.6.x | Yes       |
+| 1.x (latest minor) | Yes |
+| 1.x (earlier minors) | No: upgrade to the latest minor, which is backwards compatible under the 1.x stability commitment (ADR-116) |
+| < 1.0 | No |
 
-Only the latest release in the `0.6.x` series receives security fixes.
+Only the latest `1.x` minor release receives security fixes. The
+[threat model](docs/explanation/threat-model.md) lists what boundary protects,
+its trust boundaries and the test that guards each control.
 
 ## Reporting a Vulnerability
 

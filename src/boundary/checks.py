@@ -41,6 +41,13 @@ _CONNECTION_UNAVAILABLE_ERRORS = (OperationalError, InterfaceError)
 # Both set request.tenant only after their own authorisation checks and bridge
 # it into TenantContext. Keeping the legacy identity path during the migration
 # window lets consumers upgrade their packages independently.
+#
+# DEPRECATED since 1.4.0 (scope spec overlap O11): boundary should not name
+# downstream packages. icv-tenants 0.2 replaces its middleware with a
+# MembershipResolver that runs under TenantMiddleware, and icv-identity 2.0
+# removes its tenant middleware. Recognition of both paths is removed in the
+# first boundary major after both ship; until then E004 and W002 behave as
+# before. Do not add paths here: a new package supplies a resolver.
 _EXTERNAL_TENANT_CONTEXT_MIDDLEWARE = (
     "icv_tenants.middleware.TenantContextMiddleware",
     "icv_identity.tenants.middleware.TenantContextMiddleware",
@@ -76,8 +83,33 @@ def check_boundary_configuration(app_configs, **kwargs):
     errors.extend(_check_adopted_tables())
     errors.extend(_check_tenant_scoped_uniqueness())
     errors.extend(_check_databases_setting())
+    errors.extend(_check_shared_resolver_cache())
 
     return errors
+
+
+def _check_shared_resolver_cache():
+    """E011: BOUNDARY_RESOLVER_CACHE_SHARED must name an alias in CACHES.
+
+    A typo here would make every resolver cache read raise, and the resolvers
+    would fall back to the database on every request with a warning each
+    time, so it fails at startup instead.
+    """
+    from django.conf import settings
+
+    alias = getattr(settings, "BOUNDARY_RESOLVER_CACHE_SHARED", None)
+    if not alias:
+        return []
+    configured = getattr(settings, "CACHES", None) or {"default": {}}
+    if isinstance(alias, str) and alias in configured:
+        return []
+    return [
+        Error(
+            f"BOUNDARY_RESOLVER_CACHE_SHARED is {alias!r}, which is not an alias in CACHES.",
+            hint="Name a shared cache backend (Redis, Memcached or database) configured in CACHES.",
+            id="boundary.E011",
+        )
+    ]
 
 
 def _check_databases_setting():

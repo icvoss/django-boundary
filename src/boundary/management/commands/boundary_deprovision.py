@@ -164,7 +164,7 @@ class Command(BaseCommand):
         alias, connection = self._adopted_connection(model, write=True)
         table = connection.ops.quote_name(model._meta.db_table)
         with admin_bypass(using=alias), connection.cursor() as cursor:
-            cursor.execute(f"SELECT count(*) FROM {table} WHERE tenant_id = %s", [tenant.pk])
+            cursor.execute(f"SELECT count(*) FROM {table} WHERE tenant_id = %s", [tenant.pk])  # noqa: S608 (quote_name'd db_table)
             return cursor.fetchone()[0]
 
     def _delete_adopted_rows(self, model, tenant):
@@ -183,7 +183,7 @@ class Command(BaseCommand):
         alias, connection = self._adopted_connection(model, write=True)
         table = connection.ops.quote_name(model._meta.db_table)
         with admin_bypass(using=alias), connection.cursor() as cursor:
-            cursor.execute(f"DELETE FROM {table} WHERE tenant_id = %s", [tenant.pk])
+            cursor.execute(f"DELETE FROM {table} WHERE tenant_id = %s", [tenant.pk])  # noqa: S608 (quote_name'd db_table)
 
     def _adopted_connection(self, model, *, write):
         """Return ``(alias, connection)`` for an adopted model's raw SQL.
@@ -300,7 +300,7 @@ class Command(BaseCommand):
             cursor_name = f"boundary_deprovision_{model._meta.db_table}"
             with connection.connection.cursor(name=cursor_name) as cursor:
                 cursor.itersize = batch_size
-                cursor.execute(f"SELECT * FROM {table} WHERE tenant_id = %s", [tenant.pk])
+                cursor.execute(f"SELECT * FROM {table} WHERE tenant_id = %s", [tenant.pk])  # noqa: S608 (quote_name'd db_table)
                 columns = [column.name for column in cursor.description]
                 for values in cursor:
                     record = dict(zip(columns, values, strict=True))

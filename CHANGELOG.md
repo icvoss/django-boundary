@@ -4,6 +4,60 @@ All notable changes to django-boundary are documented here.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-12
+
+### Added
+
+- **Cross-process resolver cache invalidation: `BOUNDARY_RESOLVER_CACHE_SHARED`**
+  (readiness plan SEC-11). The resolver cache is per process, so a tenant
+  deactivated in one worker kept resolving in the others for up to
+  `BOUNDARY_RESOLVER_CACHE_TTL` (60s by default). Name a shared backend from
+  `CACHES` (Redis, Memcached, database) and every invalidation (tenant save
+  or delete, `TenantContext.invalidate_cache()`) changes a generation key
+  there once the transaction commits; every process treats entries cached
+  under an older generation as stale. The generation is recorded before the
+  resolver's database lookup, so an invalidation landing during a lookup is
+  not missed. An unreadable shared cache fails closed to a database lookup.
+- **`boundary.E011` system check.** Fails when `BOUNDARY_RESOLVER_CACHE_SHARED`
+  names an alias that is not in `CACHES`.
+
+### Security
+
+- **Supply-chain gate** (readiness plan G3): Ruff's `S` (flake8-bandit) rules
+  now run in the lint job, a `pip-audit` job audits the dev environment on
+  every PR, and Dependabot tracks pip and GitHub Actions. The six existing
+  `S608` hits build SQL from `_meta.db_table` identifiers with values
+  parameterised; each carries a `noqa` naming why.
+- **Threat model** (readiness plan G1): `docs/explanation/threat-model.md`
+  lists assets, trust boundaries, attacker capabilities and the test that
+  falsifies each of 16 controls, plus the accepted limits (among them, that
+  `JWTClaimResolver` does not verify signatures).
+- **Coverage floor** (readiness plan G5): the main PostgreSQL CI leg fails under 90% line coverage of `boundary` (94% today).
+- **SECURITY.md supported-versions table** said 0.6.x; it now names the
+  latest 1.x minor.
+
+### Deprecated
+
+- **Recognition of `icv_tenants.middleware.TenantContextMiddleware` and
+  `icv_identity.tenants.middleware.TenantContextMiddleware` in `boundary.E004`
+  and `boundary.W002`** (scope spec overlap O11). boundary should not name
+  downstream packages. icv-tenants 0.2 moves to a `MembershipResolver` under
+  `TenantMiddleware`, and icv-identity 2.0 removes its tenant middleware. The
+  two paths stay recognised, with no change in behaviour, until the first
+  boundary major after both ship. Code that picks its own tenant should be a
+  resolver, or wrap the work in `TenantContext.using()`.
+
+### Changed
+
+- The settings reference now states the TTL trade-off plainly: without the
+  shared setting, a suspended tenant keeps resolving in other workers until
+  the TTL lapses, and a queryset `.update()` invalidates nothing anywhere.
+
+### On upgrade
+
+- No change unless you set `BOUNDARY_RESOLVER_CACHE_SHARED`. With it set,
+  each cached resolution costs one read from that cache.
+
 ## [1.3.0] - 2026-12-12
 
 ### Added

@@ -52,6 +52,7 @@ nav:
   - Explanation:
       - Isolation layers and the threat model: explanation/isolation-layers.md
       - How tenant resolution works: explanation/how-resolution-works.md
+      - Threat model: explanation/threat-model.md
   - Reference:
       - Settings: reference/settings.md
   - Troubleshooting: troubleshooting.md
