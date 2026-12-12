@@ -33,7 +33,7 @@ dev = [
     "factory-boy>=3.3",
     "psycopg[binary]>=3.1",
     "ruff>=0.5.0",
-    "django-stubs[compatible-mypy]>=5.1,<6",
+    "django-stubs[compatible-mypy]>=5.1,<7",
     # AC-TEST-008 parses .github/workflows/*.yml as YAML rather than
     # pattern-matching them as text, so tests/test_environment_matrix.py
     # needs a parser. Test-only: nothing in src/boundary imports yaml.
