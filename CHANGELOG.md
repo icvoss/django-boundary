@@ -4,6 +4,8 @@ All notable changes to django-boundary are documented here.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-12
+
 ### Added
 
 - **Cross-process resolver cache invalidation: `BOUNDARY_RESOLVER_CACHE_SHARED`**
