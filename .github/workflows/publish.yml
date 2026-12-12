@@ -47,7 +47,7 @@ jobs:
           echo "release_title=django-boundary v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Require a CHANGELOG entry for this version
         env:
@@ -104,10 +104,10 @@ jobs:
           - 5432:5432
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -195,10 +195,10 @@ jobs:
     needs: [resolve, test]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -247,7 +247,7 @@ jobs:
     needs: [resolve, publish]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
