@@ -114,7 +114,10 @@ jobs:
             "GRANT CONNECT ON DATABASE boundary_test TO icv_app; GRANT USAGE ON SCHEMA public TO icv_app;"
 
       - name: Run tests
-        run: pytest tests/ -v --tb=short --color=yes
+        # Coverage floor (readiness plan gate G5) on the full PostgreSQL leg
+        # only: the SQLite and older-PostgreSQL legs run subsets, so a floor
+        # there would measure the leg rather than the package. 94% at 1.4.0.
+        run: pytest tests/ -v --tb=short --color=yes --cov=boundary --cov-report=term --cov-fail-under=90
         env:
           DJANGO_SETTINGS_MODULE: settings
           PYTHONPATH: src:tests

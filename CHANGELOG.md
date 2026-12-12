@@ -30,6 +30,7 @@ All notable changes to django-boundary are documented here.
   lists assets, trust boundaries, attacker capabilities and the test that
   falsifies each of 16 controls, plus the accepted limits (among them, that
   `JWTClaimResolver` does not verify signatures).
+- **Coverage floor** (readiness plan G5): the main PostgreSQL CI leg fails under 90% line coverage of `boundary` (94% today).
 - **SECURITY.md supported-versions table** said 0.6.x; it now names the
   latest 1.x minor.
 
