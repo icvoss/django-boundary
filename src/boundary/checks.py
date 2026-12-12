@@ -41,6 +41,13 @@ _CONNECTION_UNAVAILABLE_ERRORS = (OperationalError, InterfaceError)
 # Both set request.tenant only after their own authorisation checks and bridge
 # it into TenantContext. Keeping the legacy identity path during the migration
 # window lets consumers upgrade their packages independently.
+#
+# DEPRECATED since 1.4.0 (scope spec overlap O11): boundary should not name
+# downstream packages. icv-tenants 0.2 replaces its middleware with a
+# MembershipResolver that runs under TenantMiddleware, and icv-identity 2.0
+# removes its tenant middleware. Recognition of both paths is removed in the
+# first boundary major after both ship; until then E004 and W002 behave as
+# before. Do not add paths here: a new package supplies a resolver.
 _EXTERNAL_TENANT_CONTEXT_MIDDLEWARE = (
     "icv_tenants.middleware.TenantContextMiddleware",
     "icv_identity.tenants.middleware.TenantContextMiddleware",

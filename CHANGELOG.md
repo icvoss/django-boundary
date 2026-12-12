@@ -19,6 +19,17 @@ All notable changes to django-boundary are documented here.
 - **`boundary.E011` system check.** Fails when `BOUNDARY_RESOLVER_CACHE_SHARED`
   names an alias that is not in `CACHES`.
 
+### Deprecated
+
+- **Recognition of `icv_tenants.middleware.TenantContextMiddleware` and
+  `icv_identity.tenants.middleware.TenantContextMiddleware` in `boundary.E004`
+  and `boundary.W002`** (scope spec overlap O11). boundary should not name
+  downstream packages. icv-tenants 0.2 moves to a `MembershipResolver` under
+  `TenantMiddleware`, and icv-identity 2.0 removes its tenant middleware. The
+  two paths stay recognised, with no change in behaviour, until the first
+  boundary major after both ship. Code that picks its own tenant should be a
+  resolver, or wrap the work in `TenantContext.using()`.
+
 ### Changed
 
 - The settings reference now states the TTL trade-off plainly: without the
