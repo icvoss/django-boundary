@@ -75,3 +75,22 @@ class TestBoundarySettingsTenantModel:
         settings.BOUNDARY_TENANT_MODEL = None
         settings.ICV_TENANT_MODEL = None
         assert boundary_settings.TENANT_MODEL is None
+
+
+class TestDatabasesSetting:
+    """BOUNDARY_DATABASES (BR-CTX-011)."""
+
+    def test_default_is_the_default_alias(self, settings):
+        from boundary.conf import boundary_settings
+
+        if hasattr(settings, "BOUNDARY_DATABASES"):
+            del settings.BOUNDARY_DATABASES
+        assert boundary_settings.DATABASES == ["default"]
+
+    def test_string_and_duplicates_are_normalised(self, settings):
+        from boundary.conf import boundary_settings
+
+        settings.BOUNDARY_DATABASES = "analytics"
+        assert boundary_settings.DATABASES == ["analytics"]
+        settings.BOUNDARY_DATABASES = ("default", "analytics", "default")
+        assert boundary_settings.DATABASES == ["default", "analytics"]

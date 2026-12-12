@@ -59,13 +59,14 @@ def _regional_alias(tenant: Any) -> str | None:
 def _target_aliases(tenant: Any) -> list[str]:
     """DB aliases the tenant session variable must be set on for a tenant.
 
-    Always includes ``"default"`` (non-tenant models and the default
-    connection route there). Adds the tenant's regional alias when regional
-    routing sends its tenant-scoped queries to a separate connection: without
-    this, RLS on the regional database sees an empty tenant variable and a
-    tenant-scoped write is unscoped or fails (BR-CTX-009, issue #7).
+    Starts from ``BOUNDARY_DATABASES`` (default ``["default"]``): every alias
+    the project declares as carrying tenant-scoped tables (BR-CTX-011).
+    Adds the tenant's regional alias when regional routing sends its
+    tenant-scoped queries to a separate connection: without this, RLS on the
+    regional database sees an empty tenant variable and a tenant-scoped write
+    is unscoped or fails (BR-CTX-009, issue #7).
     """
-    aliases = ["default"]
+    aliases = list(boundary_settings.DATABASES)
     regional = _regional_alias(tenant)
     if regional is not None and regional not in aliases:
         aliases.append(regional)
@@ -243,7 +244,7 @@ class TenantContext:
         _current_tenant.reset(token)
         previous = _current_tenant.get()
 
-        aliases = TenantContext._aliases_for(active, using) if active is not None else [using]
+        aliases = TenantContext._aliases_for(active, using)
         for alias in aliases:
             try:
                 TenantContext._clear_db_session(using=alias)
@@ -276,6 +277,28 @@ class TenantContext:
     @contextmanager
     def using(cls, tenant, *, using: str = "default"):
         """Context manager for temporary tenant scope.
+
+        **This is the supported way for code outside boundary to put a tenant
+        into context** (BR-CTX-011), including another package's own request
+        middleware. It is what ``TenantMiddleware`` itself runs. It opens an
+        atomic block on every alias the session variable is set on
+        (``using``, every alias in ``BOUNDARY_DATABASES`` and the tenant's
+        regional alias) before setting it, so the variable survives under
+        autocommit and under ``ATOMIC_REQUESTS``: Django opens the
+        ``ATOMIC_REQUESTS`` transaction around the view, after middleware has
+        run, so a middleware that skips its own transaction because
+        ``ATOMIC_REQUESTS`` is on loses the variable. Do not copy that logic;
+        wrap ``get_response(request)`` in this context manager instead::
+
+            def __call__(self, request):
+                tenant = pick_tenant(request)
+                if tenant is None:
+                    return self.get_response(request)
+                with TenantContext.using(tenant):
+                    return self.get_response(request)
+
+        ``tenant=None`` is accepted and means "no tenant" for the body: the
+        ContextVar reads ``None`` and no session variable is set.
 
         On exit, explicitly restores both the ContextVar AND the DB session
         variable. Does NOT rely on savepoint rollback (BR-CTX-007).

@@ -47,6 +47,7 @@ nav:
       - Run Celery tasks with tenant context: how-to/run-celery-tasks-with-tenant-context.md
       - Deploy across multiple regions: how-to/deploy-multi-region.md
       - Cross-tenant admin operations: how-to/cross-tenant-admin-operations.md
+      - Enter tenant context from your own code: how-to/enter-tenant-context-from-your-own-code.md
       - Provision and deprovision tenants: how-to/provision-and-deprovision-tenants.md
   - Explanation:
       - Isolation layers and the threat model: explanation/isolation-layers.md

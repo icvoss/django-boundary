@@ -4,6 +4,54 @@ All notable changes to django-boundary are documented here.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-12
+
+### Added
+
+- **`TenantContext.using()` is the documented entry point for code outside
+  boundary that puts a tenant into context** (BR-CTX-011), including another
+  package's own request middleware. Wrap `get_response(request)` in
+  `with TenantContext.using(tenant):` instead of copying boundary's
+  transaction logic. New how-to: *Enter tenant context from your own code*.
+  It explains why skipping the transaction when `ATOMIC_REQUESTS` is on loses
+  the RLS variable (the readiness plan's SEC-02 finding against icv-tenants
+  0.1.0rc1 and icv-identity 1.6.x), and the suite now keeps a falsifying test
+  for that pattern beside a test that `using()` keeps the variable with
+  `ATOMIC_REQUESTS` on and off.
+- **`BOUNDARY_DATABASES` setting** (default `["default"]`). Names every
+  database alias that carries RLS-scoped tables. Every entry into context
+  (`TenantMiddleware`, `TenantContext.using()`, `tenant_scoped`,
+  `boundary_run`, the Celery task wrapper) opens an atomic block and sets the
+  tenant session variable on each of them, plus the tenant's regional alias.
+  Use it when a router sends tenant-scoped queries to a second PostgreSQL
+  alias that is not a `BOUNDARY_REGIONS` region.
+- **`boundary.E010` system check.** Fails when `BOUNDARY_DATABASES` holds a
+  non-string entry or names an alias that is not in `DATABASES`.
+
+### Fixed
+
+- **`TenantMiddleware` lost the session variable on a tenant's regional
+  database** (BR-CTX-009 step 4). It opened its atomic block on `default`
+  only, so the `set_config()` it issued on the regional connection ran in
+  autocommit and was discarded at the end of that statement. RLS on the
+  regional database saw an empty tenant variable for the whole request. The
+  middleware now enters context through `TenantContext.using()`, which opens
+  the block on every alias it sets the variable on. `TenantContext.using()`,
+  `tenant_scoped` and the Celery wrapper were already correct.
+
+### On upgrade
+
+- **Behaviour change for multi-region deployments:** requests for a tenant
+  whose region names a `BOUNDARY_REGIONS` alias now hold a transaction on that
+  regional connection for the length of the request, as `default` already
+  does, and RLS on that database now sees the tenant. If your regional
+  policies were returning no rows inside requests, this is why, and no
+  configuration change is needed.
+- No change for a single-database deployment. `BOUNDARY_DATABASES` defaults to
+  the previous behaviour.
+- `request._boundary_token`, a private attribute the middleware used to set,
+  is no longer set. Nothing in boundary read it.
+
 ## [1.2.2] - 2026-11-26
 
 ### Changed

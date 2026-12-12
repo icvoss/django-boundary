@@ -34,6 +34,27 @@ def report_session_var(request):
     return HttpResponse(json.dumps(body), content_type="application/json")
 
 
+def report_session_var_on(request, alias):
+    """Like ``report_session_var``, but on the named alias (BR-CTX-011).
+
+    Reads the session variable through ``connections[alias]``, a separate
+    PostgreSQL session from ``default``, so it reports whether the tenant
+    variable was set, and survived, on that connection specifically.
+    """
+    from django.db import connections
+
+    conn = connections[alias]
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT current_setting('app.current_tenant_id', true)")
+        session_value = cursor.fetchone()[0]
+    body = {
+        "context_tenant": str(TenantContext.get().pk) if TenantContext.get() else None,
+        "session_var": session_value,
+        "in_atomic_block": conn.in_atomic_block,
+    }
+    return HttpResponse(json.dumps(body), content_type="application/json")
+
+
 async def tenant_across_await(request):
     """Record TenantContext.get() before and after an await (issue #16).
 
@@ -56,4 +77,5 @@ async def tenant_across_await(request):
 urlpatterns = [
     path("tenant-across-await/", tenant_across_await, name="tenant-across-await"),
     path("report-session-var/", report_session_var, name="report-session-var"),
+    path("report-session-var/<str:alias>/", report_session_var_on, name="report-session-var-on"),
 ]

@@ -315,6 +315,22 @@ This matters well beyond requests: management commands (`boundary_run`, `boundar
 
 ---
 
+### `BOUNDARY_DATABASES`
+
+| | |
+|---|---|
+| **Type** | `list[str]` (a single string is accepted) |
+| **Default** | `["default"]` |
+| **Added** | 1.3.0 |
+
+The database aliases that carry tenant-scoped tables under Row Level Security. Every entry in context (`TenantMiddleware`, `TenantContext.using()`, `tenant_scoped`, `boundary_run`, the Celery task wrapper) opens an atomic block on each of these aliases and sets the tenant session variable there, in addition to the tenant's regional alias when `BOUNDARY_REGIONS` applies. Non-PostgreSQL aliases in the list are skipped for `set_config()` as usual.
+
+**When to change it:** when a database router sends tenant-scoped queries to a PostgreSQL alias other than `default` that is not a `BOUNDARY_REGIONS` region: an analytics database, a read replica, a second application database. Without it, RLS on that alias sees an empty tenant variable, which returns no rows under `FORCE ROW LEVEL SECURITY` and leaves only ORM filtering in force otherwise.
+
+**Interactions:** `boundary.E010` fails at startup if an entry is not a string or is not in `DATABASES`. Each listed alias holds a transaction for the length of the request, so list only aliases that do carry RLS-scoped tables.
+
+---
+
 ### `BOUNDARY_SET_DB_SESSION_VAR`
 
 | | |
@@ -511,6 +527,7 @@ Silencing by ID is the documented way to record this, because it is a line in a 
 | `BOUNDARY_ADMIN_FLAG_VAR` | `"app.boundary_admin"` | No |
 | `BOUNDARY_FUNCTION_LEAKPROOF` | `False` | No |
 | `BOUNDARY_WRAP_ATOMIC` | `True` | No |
+| `BOUNDARY_DATABASES` | `["default"]` | No |
 | `BOUNDARY_SET_DB_SESSION_VAR` | `True` | No |
 | `BOUNDARY_TENANT_APPS` | `[]` | No |
 | `BOUNDARY_ADOPT_EXCLUDE` | `[]` | No |
