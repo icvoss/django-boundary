@@ -10,7 +10,7 @@ The ORM layer (the tenant manager and middleware) works on any database. RLS enf
 
 - A model that is already tenant-scoped (it has a tenant foreign key, the column is `tenant_id` by default). See the [README](../../README.md) for how models acquire the tenant FK.
 - `BOUNDARY_TENANT_MODEL` configured in settings.
-- PostgreSQL 14+ for the policies to actually exist. You do **not** need a separate migration path for other backends: `EnableRLS`, `CreateTenantPolicy` and `DropTenantPolicy` each log one line and skip on any other database, emitting no DDL and raising nothing, so the same migration file applies everywhere and a SQLite development database builds from it unchanged. What you lose there is the RLS layer itself, not the migration. `AdoptTenantApp` is the one exception and still refuses off PostgreSQL; see [Common pitfalls](#common-pitfalls) for why the two differ.
+- PostgreSQL 14+ for the policies to actually exist. You do **not** need a separate migration path for other backends: `EnableRLS`, `CreateTenantPolicy`, `DropTenantPolicy` and `CreateTenantPathPolicy` each log one line and skip on any other database, emitting no DDL and raising nothing, so the same migration file applies everywhere and a SQLite development database builds from it unchanged. What you lose there is the RLS layer itself, not the migration. `AdoptTenantApp` is the one exception and still refuses off PostgreSQL; see [Common pitfalls](#common-pitfalls) for why the two differ.
 - A migrating role that owns the tables and can create in the schema, and a non-superuser application role. See [Grants for the role that migrates](#grants-for-the-role-that-migrates).
 - The migration that creates the table (or adds the tenant FK column) already exists, or is created in the same file before the RLS operations.
 
@@ -23,6 +23,7 @@ The three operations live in `boundary.migrations_ops`:
 | `EnableRLS` | `EnableRLS(model_name)` | `ENABLE` + `FORCE ROW LEVEL SECURITY` on the table |
 | `CreateTenantPolicy` | `CreateTenantPolicy(model_name, tenant_column=None)` | Creates the isolation and admin-bypass policies plus the `boundary_current_tenant_id()` helper function |
 | `DropTenantPolicy` | `DropTenantPolicy(model_name, tenant_column=None)` | Drops both policies |
+| `CreateTenantPathPolicy` | `CreateTenantPathPolicy(model_name, tenant_path)` | For a path-scoped model (`make_tenant_path_mixin`): the same two policies, with a predicate that reaches the tenant through a one- or two-hop foreign-key path. Opt-in; see [Scope a model through a relation](scope-models-through-a-relation.md#opt-in-to-database-level-isolation-with-createtenantpathpolicy) |
 
 `model_name` is the model's name within its app (for example `"Booking"`), exactly as you would pass to `migrations.CreateModel`. It is **not** the app label or `app_label.Model` dotted path; the operation resolves the table from migration state via `app_label`.
 

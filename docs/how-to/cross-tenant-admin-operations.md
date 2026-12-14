@@ -2,7 +2,7 @@
 
 ## Goal
 
-Operate across every tenant at once, or against a tenant other than the one in the current context. This covers the deliberate escape hatches that boundary provides: the `unscoped` manager, the `all_regions()` context manager, the `boundary_run` and `boundary_run_all` management commands, and the row-level security (RLS) admin bypass flag.
+Operate across every tenant at once, or against a tenant other than the one in the current context. This covers the deliberate escape hatches that boundary provides: the `unscoped` manager, the `all_regions()` context manager, the `boundary_run` and `boundary_run_all` management commands, the row-level security (RLS) admin bypass flag, and `all_tenants()`, which lifts the ORM filter for a block so Django's own admin can serve platform staff.
 
 These are sharp tools. By default boundary filters every query to the active tenant so a missing context is fail-closed. The escape hatches turn that protection off on purpose. Read the safety notes in each section before using them in production code.
 
@@ -180,12 +180,48 @@ The last two have no clean remedy. An adopted app whose data migration inserts s
 
 See [Adopt a third-party app into your tenancy](adopt-a-third-party-app.md) for the full adoption procedure.
 
+### 7. Give platform staff a cross-tenant Django admin
+
+`admin_bypass()` lifts RLS, but `Model.objects` still filters to the active tenant, or raises `TenantNotSetError` under `BOUNDARY_STRICT_MODE` when there is none. Django's admin reads `Model._default_manager` in places a `ModelAdmin` cannot override: a `ForeignKey` form field's choices, `RelatedFieldListFilter` choices, every inline formset's hidden primary-key field, and the raw-id widget's label lookup. Switching each `ModelAdmin` to `unscoped` fixes the changelist and leaves those gaps.
+
+`boundary.context.all_tenants()` lifts `TenantManager`'s filter, and its strict-mode raise, for a block. Enter it together with `admin_bypass()` in one middleware, for staff on `/admin/` only:
+
+```python
+# myproject/middleware.py
+from boundary.context import admin_bypass, all_tenants
+
+
+class StaffAllTenantsMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        user = request.user
+        if request.path.startswith("/admin/") and user.is_active and user.is_staff:
+            with admin_bypass(), all_tenants():  # or: admin_bypass(orm=True)
+                return self.get_response(request)
+        return self.get_response(request)
+```
+
+Place it after `AuthenticationMiddleware` so `request.user` is set. With it in place the changelist, a list filter on a tenant foreign key, and an add view with a tenant-model inline all render every tenant's rows for a tenantless superuser, with RLS enforced for the connecting role. boundary's own suite proves exactly that (`tests/test_all_tenants.py::TestAcCtx016AdminWithRlsEnforced`).
+
+What the lift does and does not do:
+
+- **Reads only.** Creating a row inside the block still needs an active tenant: auto-populate on `save()`, `bulk_create()`, `bulk_update()`'s ownership check and the `get_or_create()` injection all read `TenantContext.require()` as before. Saving an existing row (which already carries its tenant) works.
+- **The ORM layer only.** `all_tenants()` without `admin_bypass()` leaves RLS in force, so a non-superuser role with no tenant still sees nothing. That is deliberate: the two layers are lifted by two separate, auditable calls.
+- **Scoped to the block.** The lift lives in a `ContextVar` reset by token, so it nests, survives an exception correctly, and never reaches another request, thread or asyncio task.
+- **Audited.** `boundary.signals.all_tenants_activated` fires on every entry with the tenant active at entry (or `None`). Connect a receiver to record who opened it.
+- **Custom managers.** A manager that calls `super().get_queryset()` honours the lift automatically. One that reimplements `get_queryset()` (for example to keep its own queryset class) must check `boundary.context.orm_filter_lifted()` and return the unfiltered queryset when it is `True`.
+
+> Safety: gate the middleware on `is_staff` (or a stricter permission of your own) and on the admin's URL prefix. Entering `all_tenants()` for tenant-facing views would remove the ORM layer's protection for every query those views run.
+
 ## Verify it worked
 
 - `unscoped`: with two tenants each owning one row, assert `Model.unscoped.count() == 2` while a single tenant is active, and `Model.objects.count() == 1`.
 - `all_regions()`: with `BOUNDARY_REGIONS` set to three regions, confirm the yielded aliases match the configured keys; with it unset, confirm you get `["default"]`.
 - `boundary_run`: run it with a harmless inner command such as `python manage.py boundary_run --tenant <slug> showmigrations --list` and confirm no `CommandError`.
 - `boundary_run_all`: run `python manage.py boundary_run_all showmigrations --json` and confirm one JSON line per active tenant, each with `status: ok`.
+- Staff admin: with two tenants' rows and the middleware above, a tenantless superuser's changelist shows both tenants' rows, and removing `all_tenants()` from the middleware makes the same page raise `TenantNotSetError` under `BOUNDARY_STRICT_MODE`.
 - RLS bypass: with isolation applied and rows for two tenants, enter `admin_bypass()` and confirm a raw `SELECT count(*)` returns the full count instead of the per-tenant count, and that `current_setting('app.boundary_admin', true)` reads `''` again immediately after the block exits.
 
 ## Common pitfalls

@@ -98,13 +98,25 @@ def create_tenant_policies(schema_editor, table: str, tenant_column: str = "tena
     customises them would otherwise get policies reading a variable nothing
     sets.
     """
+    _create_policies_for_predicate(schema_editor, table, f"{tenant_column} = boundary_current_tenant_id()")
+
+
+def _create_policies_for_predicate(schema_editor, table: str, predicate: str) -> None:
+    """Create both boundary policies on *table* around an isolation *predicate*.
+
+    The one place the two policy statements are spelled, so a column-bearing
+    table (:func:`create_tenant_policies`) and a path-scoped one
+    (:class:`CreateTenantPathPolicy`, BR-RLS-023) carry the same policy names
+    and the same ``boundary_admin_bypass`` text, and differ only in how the
+    row reaches its tenant. The predicate is used for both ``USING`` and
+    ``WITH CHECK`` (BR-RLS-008), so a row that would not be visible under the
+    active tenant cannot be written under it either.
+    """
     admin_flag = _sql_string_literal(boundary_settings.ADMIN_FLAG_VAR)
 
     # Isolation policy with WITH CHECK for INSERT enforcement (BR-RLS-008)
     schema_editor.execute(
-        f'CREATE POLICY boundary_tenant_isolation ON "{table}" '
-        f"USING ({tenant_column} = boundary_current_tenant_id()) "
-        f"WITH CHECK ({tenant_column} = boundary_current_tenant_id())"
+        f'CREATE POLICY boundary_tenant_isolation ON "{table}" USING ({predicate}) WITH CHECK ({predicate})'
     )
 
     # Admin bypass policy
@@ -579,6 +591,231 @@ class DropTenantPolicy(migrations.operations.base.Operation):
         kwargs = {"model_name": self.model_name}
         if self.tenant_column != "tenant_id":
             kwargs["tenant_column"] = self.tenant_column
+        if self.app_label is not None:
+            kwargs["app_label"] = self.app_label
+        return (
+            self.__class__.__qualname__,
+            [],
+            kwargs,
+        )
+
+
+#: The deepest tenant path :class:`CreateTenantPathPolicy` will express
+#: (BR-RLS-023). Each hop is one more ``IN (SELECT ...)`` level the planner
+#: evaluates for every statement on the child table, so the bound is a cost
+#: ceiling chosen on purpose rather than a limit of the SQL.
+MAX_TENANT_PATH_POLICY_DEPTH = 2
+
+
+def _split_tenant_path(tenant_path) -> list[str]:
+    """Validate a tenant path's shape and return its ``__``-separated parts.
+
+    Raises :class:`~boundary.exceptions.PathPolicyRefusedError` for anything
+    that is not a path of one or two relation hops followed by the tenant
+    field. Called from ``__init__`` so a migration naming a three-hop path
+    fails when the migration module is loaded, before any DDL can run.
+    """
+    from boundary.exceptions import PathPolicyRefusedError
+
+    if not isinstance(tenant_path, str) or not tenant_path.strip():
+        raise PathPolicyRefusedError(f"CreateTenantPathPolicy needs a tenant_path lookup string, got {tenant_path!r}.")
+    parts = tenant_path.split("__")
+    if any(not part for part in parts):
+        raise PathPolicyRefusedError(f"tenant_path {tenant_path!r} has an empty segment.")
+    depth = len(parts) - 1
+    if depth < 1:
+        raise PathPolicyRefusedError(
+            f"tenant_path {tenant_path!r} names the tenant field directly, with no relation to walk. "
+            f"A model that owns its tenant column takes CreateTenantPolicy(tenant_column='{parts[0]}_id') "
+            "instead, which is a plain column comparison."
+        )
+    if depth > MAX_TENANT_PATH_POLICY_DEPTH:
+        raise PathPolicyRefusedError(
+            f"tenant_path {tenant_path!r} walks {depth} relations to reach the tenant. "
+            f"CreateTenantPathPolicy supports at most {MAX_TENANT_PATH_POLICY_DEPTH}, because every hop adds "
+            "a nested subquery the database evaluates for each statement on the table, and the cost of a "
+            "deeper chain is unbounded by anything boundary can see. Give this model (or an intermediate "
+            "model on the path) a local tenant column with make_tenant_mixin() and CreateTenantPolicy. "
+            "See docs/how-to/scope-models-through-a-relation.md."
+        )
+    return parts
+
+
+def _forward_relation(model, name: str, tenant_path: str):
+    """Return the concrete forward FK or one-to-one field *name* on *model*.
+
+    Refuses a reverse relation, a many-to-many or a non-relation, naming the
+    model and the segment, because a policy predicate can only walk a column
+    this table (or the previous hop's table) actually stores.
+    """
+    from django.core.exceptions import FieldDoesNotExist
+
+    from boundary.exceptions import PathPolicyRefusedError
+
+    try:
+        field = model._meta.get_field(name)
+    except FieldDoesNotExist as exc:
+        raise PathPolicyRefusedError(
+            f"tenant_path {tenant_path!r}: {model._meta.label} has no field {name!r}."
+        ) from exc
+    if not (getattr(field, "concrete", False) and (field.many_to_one or field.one_to_one) and field.related_model):
+        raise PathPolicyRefusedError(
+            f"tenant_path {tenant_path!r}: {model._meta.label}.{name} is not a forward ForeignKey or "
+            "OneToOneField. A path policy can only follow a column stored on the table it starts from."
+        )
+    return field
+
+
+def tenant_path_predicate(model, tenant_path: str, quote_name) -> tuple[str, str]:
+    """Build the isolation predicate for a path-scoped *model* (BR-RLS-023).
+
+    Returns ``(predicate, pg_type)``. The predicate walks *tenant_path* one
+    foreign-key hop at a time as nested ``IN (SELECT ...)`` subqueries, and
+    compares the last hop's tenant column with
+    ``boundary_current_tenant_id()``. For ``brand__merchant`` on
+    ``BrandAsset``::
+
+        "brand_id" IN (SELECT boundary_hop_1."id" FROM "app_brand" AS boundary_hop_1
+                       WHERE boundary_hop_1."merchant_id" = boundary_current_tenant_id())
+
+    Each subquery table is aliased (``boundary_hop_<n>``) so a self-referential
+    hop cannot be confused with the outer table. *pg_type* is the PostgreSQL
+    type of the tenant model's primary key, for the helper function.
+
+    The last segment must be a forward foreign key to the configured tenant
+    model's primary key: anything else would compare a column with a tenant
+    id it never holds and silently hide every row.
+    """
+    from boundary.conf import resolve_tenant_model_setting
+    from boundary.exceptions import PathPolicyRefusedError
+
+    parts = _split_tenant_path(tenant_path)
+    hops, tenant_name = parts[:-1], parts[-1]
+
+    chain = []
+    current = model
+    for name in hops:
+        field = _forward_relation(current, name, tenant_path)
+        target = field.related_model
+        chain.append((field.column, target._meta.db_table, field.target_field.column))
+        current = target
+
+    tenant_field = _forward_relation(current, tenant_name, tenant_path)
+    tenant_model = tenant_field.related_model
+    expected = resolve_tenant_model_setting().lower()
+    if tenant_model._meta.label_lower != expected:
+        raise PathPolicyRefusedError(
+            f"tenant_path {tenant_path!r} ends at {current._meta.label}.{tenant_name}, which points at "
+            f"{tenant_model._meta.label}, not the configured tenant model {resolve_tenant_model_setting()!r}."
+        )
+    if tenant_field.target_field != tenant_model._meta.pk:
+        raise PathPolicyRefusedError(
+            f"tenant_path {tenant_path!r} ends at {current._meta.label}.{tenant_name}, which references "
+            f"{tenant_model._meta.label}.{tenant_field.target_field.name} rather than its primary key, and "
+            "boundary_current_tenant_id() holds the primary key."
+        )
+
+    def ref(level: int, column: str) -> str:
+        if level == 0:
+            return quote_name(column)
+        return f"boundary_hop_{level}.{quote_name(column)}"
+
+    depth = len(chain)
+    predicate = f"{ref(depth, tenant_field.column)} = boundary_current_tenant_id()"
+    for index in reversed(range(depth)):
+        local_column, table, target_column = chain[index]
+        # Every identifier is a column or db_table read from the model's own
+        # _meta and quoted through the schema editor; nothing here is input.
+        hop_select = f"SELECT {ref(index + 1, target_column)} FROM {quote_name(table)} AS boundary_hop_{index + 1}"  # noqa: S608
+        predicate = f"{ref(index, local_column)} IN ({hop_select} WHERE {predicate})"
+    return predicate, detect_tenant_pg_type(tenant_model._meta.pk)
+
+
+class CreateTenantPathPolicy(migrations.operations.base.Operation):
+    """Create RLS policies on a path-scoped model's table (BR-RLS-023, issue #73).
+
+    **Opt-in.** A path-scoped model (``make_tenant_path_mixin``) is isolated
+    by the ORM layer only unless its migration applies this operation, and
+    that remains the default contract. Applying it gives the child table the
+    same two policies a column-bearing table carries,
+    ``boundary_tenant_isolation`` and ``boundary_admin_bypass``, with an
+    isolation predicate that reaches the tenant through *tenant_path* instead
+    of a local column. Raw SQL, ``objects.raw()``, ``unscoped`` and a
+    reporting connection reading the child table directly are then bound by
+    RLS as they are on any other tenant table.
+
+    Pair it with :class:`EnableRLS` on the same model, exactly as
+    :class:`CreateTenantPolicy` is paired; ``EnableRLS``'s reverse drops both
+    policies by name. Paths of one and two hops are supported
+    (``"brand__merchant"``, ``"asset__brand__merchant"``); a deeper path is
+    refused with :class:`~boundary.exceptions.PathPolicyRefusedError` when the
+    operation is constructed, because every hop is another nested subquery
+    on every statement (see docs/how-to/scope-models-through-a-relation.md for
+    the plan cost and when to denormalise instead).
+
+    *tenant_path* is required and serialised into the migration rather than
+    read from the model, because a historical model in migration state does
+    not carry ``boundary_tenant_path``; write the same lookup the mixin
+    declares.
+
+    Reversible: drops both policies. ``app_label`` overrides the app the
+    model is resolved from (BR-RLS-019) and is omitted from ``deconstruct()``
+    when unset.
+
+    **Backends.** The same two gates as the other column-bearing operations
+    (BR-RLS-021): a router denial is a silent skip, and a non-PostgreSQL
+    alias is a logged no-op. The model keeps its ORM-layer filtering either
+    way.
+    """
+
+    reduces_to_sql = True
+    reversible = True
+
+    def __init__(self, model_name: str, tenant_path: str, app_label: str | None = None):
+        _split_tenant_path(tenant_path)
+        self.model_name = model_name
+        self.tenant_path = tenant_path
+        self.app_label = app_label
+
+    def state_forwards(self, app_label, state):
+        pass
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        model = to_state.apps.get_model(self.app_label or app_label, self.model_name)
+        if not _router_allows(schema_editor, model):
+            return
+        if not _postgresql_or_logged_noop(schema_editor, "CreateTenantPathPolicy", model):
+            return
+
+        # Every refusal is raised here, before the first statement, so a bad
+        # path leaves the table exactly as it was.
+        predicate, pg_type = tenant_path_predicate(model, self.tenant_path, schema_editor.quote_name)
+        table = model._meta.db_table
+        create_tenant_id_helper(schema_editor, pg_type)
+        _create_policies_for_predicate(schema_editor, table, predicate)
+
+    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+        model = from_state.apps.get_model(self.app_label or app_label, self.model_name)
+        if not _router_allows(schema_editor, model):
+            return
+        if not _postgresql_or_logged_noop(schema_editor, "CreateTenantPathPolicy", model):
+            return
+
+        table = model._meta.db_table
+        schema_editor.execute(f'DROP POLICY IF EXISTS boundary_tenant_isolation ON "{table}"')
+        schema_editor.execute(f'DROP POLICY IF EXISTS boundary_admin_bypass ON "{table}"')
+
+    def describe(self):
+        return f"Create tenant RLS policies through {self.tenant_path} on {self._target_description()}"
+
+    def _target_description(self):
+        """Name the target as ``app_label.ModelName`` when the override is set."""
+        if self.app_label:
+            return f"{self.app_label}.{self.model_name}"
+        return self.model_name
+
+    def deconstruct(self):
+        kwargs = {"model_name": self.model_name, "tenant_path": self.tenant_path}
         if self.app_label is not None:
             kwargs["app_label"] = self.app_label
         return (

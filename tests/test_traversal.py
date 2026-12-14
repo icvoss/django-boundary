@@ -180,8 +180,10 @@ class TestRLSCheckSkipsPathModels:
         from boundary.checks import _check_rls_enabled
 
         # Run the check; it must not raise and must not emit E006 for the
-        # path-scoped test models (which have no table column to secure).
+        # path-scoped test models, which carry no path policy here and so are
+        # ORM-only by the default contract (BR-RLS-023). Filtered to E006:
+        # with no database access in this test, every probe reports W007.
         errors = _check_rls_enabled()
-        flagged = {e.msg for e in errors}
+        flagged = {e.msg for e in errors if e.id == "boundary.E006"}
         assert not any("BrandAsset" in m for m in flagged)
         assert not any("AssetVariant" in m for m in flagged)

@@ -441,14 +441,16 @@ def _remove_rls_from_brand():
 @pytest.mark.rls
 @pytest.mark.django_db(transaction=True)
 class TestPathScopedModelHasNoOwnRls:
-    """Issue #14: path-scoped (relation-scoped) models are ORM-layer-only.
+    """Issue #14: path-scoped (relation-scoped) models are ORM-layer-only by default.
 
-    This test PINS the documented contract: make_tenant_path_mixin() models
-    carry no RLS policy of their own, so the ORM manager (auto-filtering on
-    the declared path) constrains results while raw SQL against the child
-    table does not, even though its parent (Brand) has RLS applied. If a
-    future release adds a database-level policy for path-scoped models, this
-    test must be updated deliberately, not left to fail as a surprise.
+    This test PINS the default contract: a make_tenant_path_mixin() model
+    whose migration does not opt in with CreateTenantPathPolicy carries no
+    RLS policy of its own, so the ORM manager (auto-filtering on the declared
+    path) constrains results while raw SQL against the child table does not,
+    even though its parent (Brand) has RLS applied. It is also the falsifier
+    for tests/test_path_policy.py (BR-RLS-023, issue #73), which runs the
+    same direct SELECT after applying the opt-in and asserts tenant B's rows
+    are gone.
     """
 
     def test_raw_sql_bypasses_isolation_but_orm_does_not(self, tenant_a, tenant_b, app_conn):

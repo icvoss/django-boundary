@@ -678,12 +678,10 @@ def _rls_probe_targets(apps):
 
     - Column-bearing models, recognised through ``is_tenant_model()`` and
       ``has_tenant_column()``. Path-scoped models (``make_tenant_path_mixin``)
-      have no local tenant column to put a policy on, and this exemption is
-      intentional, not a gap: relation-scoped isolation is an
-      application-layer-only contract (issue #14). The parent's policy
-      protects the parent table (and therefore ORM queries that join through
-      the path), but never the child table itself, so there is deliberately
-      nothing to check for one. See
+      have no local tenant column, and their RLS is opt-in
+      (``CreateTenantPathPolicy``, BR-RLS-023), so they are not selected
+      here: :func:`_path_policy_probe_targets` covers them, and only once a
+      path policy exists on the table. See
       docs/how-to/scope-models-through-a-relation.md.
     - Adopted tables, derived from the live registry against
       ``BOUNDARY_TENANT_APPS`` (BR-RLS-010). An adopted table is exactly the
@@ -722,6 +720,45 @@ def _rls_probe_targets(apps):
         yield model, table, True
 
 
+def _path_policy_probe_targets(apps):
+    """Yield ``(model, table)`` for every concrete path-scoped model (BR-RLS-023).
+
+    Kept apart from :func:`_rls_probe_targets` on purpose. A path-scoped
+    model's RLS is opt-in (``CreateTenantPathPolicy``), so whether RLS is
+    expected on its table is a property of the database (does a boundary
+    policy exist on it?), not of the model class, and the callers here ask
+    that question per table. ``assert_rls_enforced()`` reads
+    ``_rls_probe_targets`` and is deliberately unaffected: a consumer whose
+    path-scoped tables stay ORM-only must not start failing it.
+    """
+    from boundary.models import has_tenant_column, is_tenant_model
+
+    for model in apps.get_models():
+        if model._meta.abstract or not is_tenant_model(model):
+            continue
+        if has_tenant_column(model) or not getattr(model, "boundary_tenant_path", None):
+            continue
+        yield model, model._meta.db_table
+
+
+_PATH_POLICY_PROBE_SQL = (
+    "SELECT c.relrowsecurity, c.relforcerowsecurity, "
+    "EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid "
+    "AND p.polname = 'boundary_tenant_isolation') "
+    "FROM pg_class c WHERE c.oid = to_regclass(%s)::oid"
+)
+
+
+def _path_policy_state(cursor, table):
+    """Return ``(rls_enabled, rls_forced, has_policy)`` for *table*, or None.
+
+    ``None`` when the table does not resolve on this connection's
+    ``search_path`` (not migrated yet), matching the column-bearing probe.
+    """
+    cursor.execute(_PATH_POLICY_PROBE_SQL, [table])
+    return cursor.fetchone()
+
+
 def _check_rls_enabled():
     """E006: Verify RLS is enabled on all tenant-scoped tables (PostgreSQL only).
 
@@ -729,6 +766,13 @@ def _check_rls_enabled():
     with a ``_boundary_fk_field`` attribute (custom tenant base classes),
     and every table ``BOUNDARY_TENANT_APPS`` expects to be adopted
     (BR-RLS-010), which carries RLS but no Django field at all.
+
+    Path-scoped models (``make_tenant_path_mixin``) are checked only when
+    their table carries the ``boundary_tenant_isolation`` policy, which is
+    what ``CreateTenantPathPolicy`` creates (BR-RLS-023): that is the
+    consumer's opt-in to database-level isolation for the table, and from
+    then on RLS must be enabled and forced there too. Without a policy the
+    model is ORM-only by the default contract and nothing is reported.
     """
     from django.apps import apps
     from django.conf import settings
@@ -820,6 +864,49 @@ def _check_rls_enabled():
                         "as a pass."
                     ),
                     id="boundary.W007",
+                )
+            )
+
+    # Path-scoped models (BR-RLS-023). Their RLS is opt-in: a model whose
+    # migration applied CreateTenantPathPolicy carries a
+    # boundary_tenant_isolation policy, and from then on its table is held to
+    # the same standard as a column-bearing one, because a policy on a table
+    # whose RLS is off or not forced isolates nothing. A path-scoped model
+    # with no boundary policy is ORM-only by choice and is not reported:
+    # that is the default contract (docs/how-to/scope-models-through-a-relation.md).
+    for model, table in _path_policy_probe_targets(apps):
+        try:
+            with connection.cursor() as cursor:
+                row = _path_policy_state(cursor, table)
+        except _CONNECTION_UNAVAILABLE_ERRORS:
+            continue
+        except Exception as exc:
+            errors.append(
+                Warning(
+                    f"Could not determine Row Level Security state for path-scoped table '{table}' "
+                    f"(model {model.__name__}): {exc}",
+                    hint=(
+                        "The database connection is available but the query against pg_class and "
+                        "pg_policy failed, so boundary.E006 could not verify this table."
+                    ),
+                    id="boundary.W007",
+                )
+            )
+            continue
+        if row is None:
+            continue
+        rls_enabled, rls_forced, has_policy = row
+        if has_policy and not (rls_enabled and rls_forced):
+            errors.append(
+                Error(
+                    f"Table '{table}' (path-scoped model {model.__name__}) carries the "
+                    f"boundary_tenant_isolation policy but does not have Row Level Security "
+                    f"enabled and forced, so the policy isolates nothing.",
+                    hint=(
+                        f"Apply EnableRLS('{model.__name__}') alongside "
+                        f"CreateTenantPathPolicy('{model.__name__}', ...). See BR-RLS-023."
+                    ),
+                    id="boundary.E006",
                 )
             )
 
@@ -926,6 +1013,42 @@ def _check_db_session_var_disabled_with_rls_enabled():
                         "verify this table."
                     ),
                     id="boundary.W007",
+                )
+            )
+
+    # Path-scoped tables that opted into RLS (BR-RLS-023) depend on the same
+    # session variable; one without a boundary policy never did.
+    for model, table in _path_policy_probe_targets(apps):
+        try:
+            with connection.cursor() as cursor:
+                row = _path_policy_state(cursor, table)
+        except _CONNECTION_UNAVAILABLE_ERRORS:
+            continue
+        except Exception as exc:
+            errors.append(
+                Warning(
+                    f"Could not determine Row Level Security state for path-scoped table '{table}' "
+                    f"(model {model.__name__}) while checking BOUNDARY_SET_DB_SESSION_VAR: {exc}",
+                    hint="The query against pg_class and pg_policy failed, so boundary.W009 could not verify it.",
+                    id="boundary.W007",
+                )
+            )
+            continue
+        if row is None:
+            continue
+        rls_enabled, rls_forced, has_policy = row
+        if has_policy and rls_enabled and rls_forced:
+            errors.append(
+                Warning(
+                    f"BOUNDARY_SET_DB_SESSION_VAR is False but path-scoped table '{table}' "
+                    f"(model {model.__name__}) has a boundary path policy with Row Level Security "
+                    f"enabled and forced. The policy reads the session variable this setting "
+                    f"disables writing, so tenant isolation on this table is not actually enforced.",
+                    hint=(
+                        "Set BOUNDARY_SET_DB_SESSION_VAR = True (the default), or reverse the "
+                        "CreateTenantPathPolicy migration if the opt-out is intentional."
+                    ),
+                    id="boundary.W009",
                 )
             )
 

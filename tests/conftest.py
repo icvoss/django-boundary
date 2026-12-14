@@ -92,6 +92,9 @@ def app_conn():
         "boundary_testapp_tenant",
         "boundary_testapp_brand",
         "boundary_testapp_brandasset",
+        # Two-hop path-scoped child (asset__brand__merchant), for the
+        # CreateTenantPathPolicy depth-two coverage (BR-RLS-023).
+        "boundary_testapp_assetvariant",
         # Adopted third-party tables (BR-RLS-011). The isolation assertions in
         # AC-RLS-009 and AC-RLS-016 must run as a non-superuser, since
         # PostgreSQL exempts superuser and BYPASSRLS roles from every policy

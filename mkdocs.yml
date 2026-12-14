@@ -37,9 +37,13 @@ nav:
   - Tutorial:
       - Build your first multi-tenant app: tutorial/first-multi-tenant-app.md
   - How-to guides:
+      - Configure boundary securely for production: how-to/configure-boundary-securely.md
       - Set up a tenant model: how-to/set-up-a-tenant-model.md
       - Add boundary to an existing app: how-to/add-boundary-to-an-existing-app.md
+      - Scope a model through a relation: how-to/scope-models-through-a-relation.md
+      - Scope a function that holds the tenant: how-to/scope-a-function-that-holds-the-tenant.md
       - Scope a package's models into your tenancy: how-to/scope-a-packages-models.md
+      - Adopt a third-party app into your tenancy: how-to/adopt-a-third-party-app.md
       - Choose and order resolvers: how-to/choose-and-order-resolvers.md
       - Customise the terminology: how-to/customise-terminology.md
       - Write tenant-safe tests: how-to/write-tenant-safe-tests.md

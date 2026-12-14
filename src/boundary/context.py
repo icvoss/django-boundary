@@ -30,6 +30,14 @@ _current_tenant: ContextVar[Any | None] = ContextVar("boundary_current_tenant", 
 # task's writes leak into another's read of the "unset" state.
 _admin_bypass_depth: ContextVar[dict[str, int] | None] = ContextVar("boundary_admin_bypass_depth", default=None)
 
+# Whether TenantManager's Python-side tenant filter (and its STRICT_MODE
+# raise) is lifted for the current block (BR-CTX-012, issue #95). Set only by
+# all_tenants(), always through a token that all_tenants() resets on exit, so
+# the lift is scoped to the block that asked for it and cannot outlive it in
+# this task, thread or request. A bool default is immutable, so the shared
+# default cannot leak between contexts the way a mutable one could.
+_orm_filter_lifted: ContextVar[bool] = ContextVar("boundary_orm_filter_lifted", default=False)
+
 
 def _regional_alias(tenant: Any) -> str | None:
     """Return the regional DB alias a tenant routes to, or None (BR-CTX-009).
@@ -442,8 +450,91 @@ class TenantContext:
         _cache_invalidate(tenant)
 
 
+def orm_filter_lifted() -> bool:
+    """Return True while an :func:`all_tenants` block is active (BR-CTX-012).
+
+    ``TenantManager.get_queryset()`` reads this first and, when it answers
+    ``True``, returns the unfiltered queryset without consulting the active
+    tenant or ``BOUNDARY_STRICT_MODE``. A manager that reimplements
+    ``get_queryset()`` instead of calling ``super().get_queryset()`` (for
+    example to keep a queryset class of its own, issue #29) must ask the same
+    question to honour the block::
+
+        from boundary.context import TenantContext, orm_filter_lifted
+
+        class ArchiveManager(models.Manager):
+            def get_queryset(self):
+                qs = ArchiveQuerySet(self.model, using=self._db)
+                if orm_filter_lifted():
+                    return qs
+                return qs.filter(merchant=TenantContext.require())
+
+    Reads a ContextVar only: no database access, safe to call anywhere.
+    """
+    return _orm_filter_lifted.get()
+
+
 @contextmanager
-def admin_bypass(*, using: str = "default"):
+def all_tenants():
+    """Lift ``TenantManager``'s tenant filter for the block (BR-CTX-012, issue #95).
+
+    Inside the block, ``Model.objects`` (and therefore ``_default_manager``,
+    which Django's admin, model forms, formsets and list filters read
+    directly) returns every tenant's rows: with no tenant active it does not
+    raise ``TenantNotSetError`` under ``BOUNDARY_STRICT_MODE`` and does not
+    fire ``strict_mode_violation``; with a tenant active it does not narrow to
+    that tenant. On exit both the filter and the strict-mode raise are back.
+
+    **The ORM layer only.** This lifts nothing at the database. On a table
+    carrying boundary's RLS policies, a connecting role without ``BYPASSRLS``
+    still sees only what ``boundary_tenant_isolation`` admits, which with no
+    tenant is nothing. A cross-tenant staff console therefore enters both::
+
+        from boundary.context import admin_bypass, all_tenants
+
+        with admin_bypass(), all_tenants():
+            ...  # Model.objects sees every tenant's rows, and RLS admits them
+
+    ``admin_bypass(orm=True)`` is the same pair in one call.
+
+    **Writes are unaffected.** Auto-populating the tenant on ``save()``,
+    ``bulk_create()``'s stamping, ``bulk_update()``'s ownership check and the
+    ``get_or_create()``/``update_or_create()`` injection all still read the
+    active tenant through ``TenantContext.require()``, so a create inside
+    this block with no tenant raises exactly as it does outside it. Only the
+    read filter is lifted.
+
+    **Scope.** Held in a ContextVar and reset through its token on every exit
+    path, including an exception, so it cannot leak across requests, threads
+    or asyncio tasks, and a nested block's exit restores the outer block's
+    state rather than switching the lift off under it.
+
+    **Audit.** Fires ``boundary.signals.all_tenants_activated`` on every
+    entry, nested ones included, with the tenant active at entry (or
+    ``None``), and logs one INFO line on ``boundary.context``. INFO rather
+    than WARNING because the intended caller is a staff console that enters
+    this once per request; the signal is the audit seam.
+
+    Backend independent: the lift is pure Python, so it behaves identically
+    on SQLite and PostgreSQL.
+    """
+    from boundary.signals import all_tenants_activated
+
+    token = _orm_filter_lifted.set(True)
+    try:
+        tenant = _current_tenant.get()
+        all_tenants_activated.send(sender=None, tenant=tenant)
+        logger.info(
+            "Tenant ORM filter lifted for block (all_tenants)",
+            extra={"tenant_id": str(tenant.pk) if tenant is not None else None},
+        )
+        yield
+    finally:
+        _orm_filter_lifted.reset(token)
+
+
+@contextmanager
+def admin_bypass(*, using: str = "default", orm: bool = False):
     """Activate the RLS admin bypass flag for the duration of the block (issue #37).
 
     Sets the PostgreSQL session variable named by ``BOUNDARY_ADMIN_FLAG_VAR``
@@ -558,8 +649,16 @@ def admin_bypass(*, using: str = "default"):
 
     Args:
         using: DB alias to set the flag on. Defaults to ``"default"``.
+        orm: Also enter :func:`all_tenants` for the block, so
+            ``TenantManager`` stops filtering by tenant as well
+            (BR-CTX-012, issue #95). Defaults to ``False``, which leaves the
+            ORM filter exactly as it was before this argument existed. The
+            lift is entered after the flag is confirmed, so a bypass that
+            fails to take never leaves the ORM filter lifted.
     """
     from boundary.signals import admin_bypass_activated
+
+    orm_scope = all_tenants if orm else nullcontext
 
     if not _is_postgresql(using):
         admin_bypass_activated.send(
@@ -571,7 +670,8 @@ def admin_bypass(*, using: str = "default"):
             "RLS admin bypass entered on a non-PostgreSQL alias; no flag set",
             extra={"flag_var": boundary_settings.ADMIN_FLAG_VAR, "using": using},
         )
-        yield
+        with orm_scope():
+            yield
         return
 
     connection = connections[using]
@@ -612,7 +712,8 @@ def admin_bypass(*, using: str = "default"):
                 extra={"flag_var": boundary_settings.ADMIN_FLAG_VAR, "using": using},
             )
             try:
-                yield
+                with orm_scope():
+                    yield
             finally:
                 if not already_active:
                     # Only the call that actually turned the flag on clears

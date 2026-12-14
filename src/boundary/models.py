@@ -13,7 +13,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from boundary.conf import boundary_settings, resolve_tenant_model_setting
-from boundary.context import TenantContext
+from boundary.context import TenantContext, orm_filter_lifted
 from boundary.exceptions import TenantNotSetError
 from boundary.signals import strict_mode_violation
 
@@ -273,6 +273,13 @@ class TenantManager(models.Manager):
         tenant = TenantContext.get()
         qs = self._queryset_class(self.model, using=self._db)
 
+        # Checked first: inside boundary.context.all_tenants() the filter and
+        # the STRICT_MODE raise are both lifted, whatever tenant is active
+        # (BR-CTX-012, issue #95). Reads only; the write paths below still
+        # require a tenant through TenantContext.require().
+        if orm_filter_lifted():
+            return qs
+
         if tenant is not None:
             lookup = get_tenant_lookup(self.model) or "tenant"
             return qs.filter(**{lookup: tenant})
@@ -527,18 +534,19 @@ def make_tenant_path_mixin(tenant_path: str):
 
         make_tenant_path_mixin("export_log__destination__merchant")
 
-    Note (issue #14): relation-scoped isolation is an APPLICATION-LAYER
-    feature only, by intentional contract. The child table carries NO RLS
-    policy, and none is created for it (this model is skipped by boundary's
-    RLS system check and provisioning). PostgreSQL RLS is table-specific: the
-    parent's policy (e.g. ``Destination``'s policy on its ``merchant_id``)
-    constrains scans of the PARENT table, so an ORM query that joins through
-    the path is constrained too, but it does NOT constrain direct SQL,
-    unscoped managers, or third-party database access run directly against
-    THIS table. Rows that need database-level isolation must own a tenant FK
-    of their own and use :class:`TenantMixin` or :func:`make_tenant_mixin`
-    instead. See docs/how-to/scope-models-through-a-relation.md for the full
-    contract.
+    Note (issues #14, #73): by default relation-scoped isolation is an
+    APPLICATION-LAYER contract. The child table carries no RLS policy unless
+    its migration opts in with
+    :class:`boundary.migrations_ops.CreateTenantPathPolicy` (paired with
+    ``EnableRLS``), which gives it a join-predicate policy reaching the
+    tenant through this path, for paths of one or two hops (BR-RLS-023).
+    Without that opt-in, the parent's policy constrains scans of the PARENT
+    table, so an ORM query that joins through the path is constrained too,
+    but direct SQL, unscoped managers and third-party database access run
+    against THIS table are not. A local tenant FK (:class:`TenantMixin` or
+    :func:`make_tenant_mixin`) remains the cheaper way to get database-level
+    isolation. See docs/how-to/scope-models-through-a-relation.md for the
+    full contract and the query-plan cost.
 
     Args:
         tenant_path: ORM lookup path to the tenant, e.g.

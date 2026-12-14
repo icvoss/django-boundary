@@ -16,6 +16,8 @@ checklist.
   variable (`BOUNDARY_DB_SESSION_VAR`) that both layers read.
 - **The admin bypass flag** (`BOUNDARY_ADMIN_FLAG_VAR`), which lifts RLS for
   every tenant.
+- **The ORM filter lift** (`all_tenants()`), which lifts `TenantManager`'s
+  tenant filter and its strict-mode raise for a block.
 
 ## Trust boundaries
 
@@ -61,6 +63,8 @@ removed. Paths are under `tests/`.
 | C14 | The admin bypass flag is transaction-local, verified on entry, and cleared on exit and on exception | `test_context.py::...::test_flag_is_cleared_after_block`, `test_flag_is_cleared_after_exception_in_block` |
 | C15 | A cross-tenant foreign key fails `full_clean()` | `test_cross_tenant_fk.py::...::test_cross_tenant_fk_raises_on_full_clean` |
 | C16 | A tenant invalidated in another process is not served from this one's cache when `BOUNDARY_RESOLVER_CACHE_SHARED` is set, and an unreadable shared cache fails closed | `test_resolver_cache_shared.py::TestSharedInvalidation` |
+| C17 | A path-scoped table that opted in with `CreateTenantPathPolicy` is isolated at the database: a direct `SELECT` under tenant A returns none of tenant B's rows (one and two hops), and `WITH CHECK` refuses a child inserted or moved under tenant B's parent, for a non-superuser role. Paths deeper than two hops are refused before any DDL, and `boundary.E006` reports a path policy on a table whose RLS is not enabled and forced | `test_path_policy.py::TestPathPolicyEnforcement` (falsifier: `test_rls.py::TestPathScopedModelHasNoOwnRls`, the same `SELECT` without the opt-in, returns every tenant's rows), `test_path_policy.py::TestConstructionAndRefusals::test_a_three_hop_path_is_refused_at_construction`, `test_path_policy.py::TestE006CoversOptedInPathScopedTables` |
+| C18 | `all_tenants()` lifts only the ORM read filter, only for its block: writes still need a tenant, the lift is reset by token on exit and on exception, nests correctly, never reaches another thread or task, fires `all_tenants_activated` on entry, and grants no database access (RLS still applies without `admin_bypass()`) | `test_all_tenants.py::TestWritesAreUnaffected`, `TestAcCtx015ReadsSeeEveryTenant::test_on_exit_the_filter_and_the_strict_raise_are_restored`, `TestScopeDoesNotLeak`, `TestAuditSignal`, `TestAcCtx016AdminWithRlsEnforced::test_falsifier_the_lift_alone_does_not_pass_rls` |
 
 ## Known limits
 
@@ -82,3 +86,15 @@ These are accepted, documented, and not controls:
 - **The admin bypass is a deliberate hole** for cross-tenant operations. Use
   `admin_bypass()` only from trusted code, and listen for
   `admin_bypass_activated` if you need an audit trail.
+- **`all_tenants()` is the ORM layer's deliberate hole.** Entered for
+  tenant-facing views it removes the ORM layer for every query they run.
+  Enter it only for authorised staff on an admin URL prefix, and listen for
+  `all_tenants_activated`. A custom manager that reimplements `get_queryset()`
+  without checking `orm_filter_lifted()` keeps filtering inside the block,
+  which fails closed.
+- **A path-scoped model has no RLS unless its migration opts in.** By default
+  (`make_tenant_path_mixin` without `CreateTenantPathPolicy`) direct SQL on its
+  table sees every tenant's rows;
+  `test_rls.py::TestPathScopedModelHasNoOwnRls` pins that default. The opt-in
+  costs a hashed subquery per statement; see
+  [Scope a model through a relation](../how-to/scope-models-through-a-relation.md#what-the-policy-costs).

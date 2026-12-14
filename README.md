@@ -375,12 +375,15 @@ Two independent layers enforce tenant isolation:
 2. **PostgreSQL RLS**: Row Level Security policies enforce isolation at the
    database level, catching raw SQL, third-party packages, and ORM bugs.
 
-A bug in one layer is caught by the other. This RLS layer only exists for
-models with their own tenant column (`TenantMixin` / `make_tenant_mixin`).
-Relation-scoped (path-scoped) models built with `make_tenant_path_mixin` are
-protected at the ORM layer only: see
+A bug in one layer is caught by the other. This RLS layer exists for models
+with their own tenant column (`TenantMixin` / `make_tenant_mixin`) and for
+adopted tables. Relation-scoped (path-scoped) models built with
+`make_tenant_path_mixin` are protected at the ORM layer only **by default**;
+their migration can opt in to a join-predicate policy with
+`CreateTenantPathPolicy` (paths of one or two hops). See
 [Scope a model through a relation](docs/how-to/scope-models-through-a-relation.md)
-for the exact contract before relying on RLS to catch direct SQL against one.
+for the exact contract and the query-plan cost before relying on RLS to catch
+direct SQL against one.
 
 ---
 
@@ -697,6 +700,30 @@ docstring on `admin_bypass()` for the full contract, including the
 `BOUNDARY_WRAP_ATOMIC=False` case and multi-region use with `all_regions()`.
 See also [Cross-tenant admin operations](docs/how-to/cross-tenant-admin-operations.md#5-bypass-rls-for-trusted-maintenance-work).
 
+### Lifting the ORM filter: `all_tenants()`
+
+`admin_bypass()` lifts RLS; it does not lift `TenantManager`'s own filter.
+Django's admin, model forms, inline formsets and list filters read
+`Model._default_manager` directly, in places a `ModelAdmin` cannot override,
+so a cross-tenant staff console also needs the ORM filter lifted.
+`all_tenants()` does that for a block, and `admin_bypass(orm=True)` enters
+both at once:
+
+```python
+from boundary.context import admin_bypass, all_tenants
+
+with admin_bypass(), all_tenants():
+    Booking.objects.all()  # every tenant's rows; no TenantNotSetError under STRICT_MODE
+```
+
+The lift is held in a `ContextVar` and reset by token, so it is nested safely
+and cannot leak to another request, thread or task. It is read-only: creating
+a row inside it still needs an active tenant. It fires
+`boundary.signals.all_tenants_activated` on every entry. A manager that
+reimplements `get_queryset()` instead of calling `super()` checks
+`boundary.context.orm_filter_lifted()`. See
+[Cross-tenant admin operations](docs/how-to/cross-tenant-admin-operations.md#7-give-platform-staff-a-cross-tenant-django-admin).
+
 ---
 
 ## Resolvers
@@ -788,6 +815,27 @@ class Migration(migrations.Migration):
 - An isolation policy with `USING` + `WITH CHECK` (enforces on SELECT, INSERT,
   UPDATE, DELETE)
 - An admin bypass policy for management commands
+
+### Path-scoped models (opt-in)
+
+A model built with `make_tenant_path_mixin` has no local tenant column. By
+default it has no RLS of its own; `CreateTenantPathPolicy` gives it a policy
+whose predicate walks the path one foreign-key hop at a time:
+
+```python
+from boundary.migrations_ops import CreateTenantPathPolicy, EnableRLS
+
+operations = [
+    EnableRLS("BrandAsset"),
+    CreateTenantPathPolicy("BrandAsset", "brand__merchant"),
+]
+```
+
+Paths of one or two hops are supported; a deeper path is refused with
+`PathPolicyRefusedError`. Each hop is a subquery PostgreSQL evaluates per
+statement; read the cost section of
+[Scope a model through a relation](docs/how-to/scope-models-through-a-relation.md)
+before choosing it over a local tenant column.
 
 ### Type-aware
 
@@ -932,7 +980,7 @@ python manage.py boundary_run_all send_reminders --parallel 4 --region eu-west -
 | `boundary.E003` | Error | Resolver class cannot be imported |
 | `boundary.E004` | Error | No boundary or supported external tenant-resolution middleware is in `MIDDLEWARE`. `icv_tenants.middleware.TenantContextMiddleware` and the legacy `icv_identity.tenants.middleware.TenantContextMiddleware` are still recognised, **deprecated since 1.4.0**: both packages are moving to resolvers under `TenantMiddleware`, and recognition is removed in the next major |
 | `boundary.E005` | Error | BOUNDARY_REGIONS set but RegionalRouter not in DATABASE_ROUTERS |
-| `boundary.E006` | Error | Tenant-scoped table missing RLS; recognises TenantMixin and make_tenant_mixin models, and adopted tables |
+| `boundary.E006` | Error | Tenant-scoped table missing RLS; recognises TenantMixin and make_tenant_mixin models, adopted tables, and path-scoped models whose table carries a `CreateTenantPathPolicy` policy (a path-scoped model with no policy is ORM-only by default and is not reported) |
 | `boundary.E007` | Error | An expected-adopted table (a concrete model of an app in `BOUNDARY_TENANT_APPS`, not excluded, not already mixin- or path-scoped, and not the tenant model) is missing its `tenant_id` column, carries one of an unexpected type, lacks enabled-and-forced RLS, is missing either policy, or carries a unique constraint that is not composite leading with `tenant_id`. Also reports a deny-listed or uninstalled app label in the setting, the one condition needing no database connection. The expected set is derived from the live app registry, so a model added by an upstream upgrade is reported; the remedy is a second `AdoptTenantApp` migration (issues #69, #71) |
 | `boundary.E008` | Error | `settings.DEBUG` is `False` and `BOUNDARY_STRICT_MODE` or `BOUNDARY_SET_DB_SESSION_VAR` is `False`, one Error per offending setting. Each removes a category of isolation the deployment believes it has, and both default to the safe value, so reaching this state takes an explicit opt-out. Settings-only: no query, no connection, no vendor gate, so it is the one check that cannot be silently skipped. **It fires under the test runner too**, which sets `DEBUG = False`; record a deliberate choice with `"boundary.E008"` in `SILENCED_SYSTEM_CHECKS` (issue #82) |
 | `boundary.E010` | Error | `BOUNDARY_DATABASES` holds a non-string entry, or names an alias that is not in `DATABASES` (a typo there would leave RLS on the intended alias with an empty tenant variable) |
@@ -943,7 +991,7 @@ python manage.py boundary_run_all send_reminders --parallel 4 --region eu-west -
 | `boundary.W006` | Warning | A client-controlled resolver (`HeaderResolver`, `JWTClaimResolver`, or a subclass) is in `BOUNDARY_RESOLVERS` alongside `django.contrib.auth`: resolution names a tenant from client input with no membership check downstream (issue #38) |
 | `boundary.W007` | Warning | `boundary.E006` or `boundary.W003` could not determine the database state it checks. The connection was available but the query against `pg_class`/`pg_roles` failed, so the absence of E006 or W003 must not be read as a pass (issue #34) |
 | `boundary.W008` | Warning | `SubdomainResolver` (or a subclass) is in `BOUNDARY_RESOLVERS` without `BOUNDARY_SUBDOMAIN_PARENT_DOMAIN` set: it resolves the first label of any three-plus-label host, including a foreign host outside the deployment's own domain (issue #22) |
-| `boundary.W009` | Warning | `BOUNDARY_SET_DB_SESSION_VAR` is `False` but Row Level Security is enabled and forced on a tenant-scoped table, or on an adopted table: RLS depends on the session variable the opt-out stops writing, so isolation on that table is not enforced. An adopted table has no ORM layer to fall back on, so the combination leaves it with no isolation at all (issue #53) |
+| `boundary.W009` | Warning | `BOUNDARY_SET_DB_SESSION_VAR` is `False` but Row Level Security is enabled and forced on a tenant-scoped table, on an adopted table, or on a path-scoped table carrying a `CreateTenantPathPolicy` policy: RLS depends on the session variable the opt-out stops writing, so isolation on that table is not enforced. An adopted table has no ORM layer to fall back on, so the combination leaves it with no isolation at all (issue #53) |
 | `boundary.W010` | Warning | A tenant-scoped model (one with a local tenant FK) declares `unique=True`, `unique_together`, or a `UniqueConstraint` whose fields do not include the tenant FK, so the value is unique across every tenant rather than within one. Hint names `tenant_unique(...)`. Opt out per field with the class attribute `boundary_global_unique = ["field"]` when uniqueness is genuinely global (issue #72) |
 
 ---
@@ -1048,6 +1096,7 @@ fixture among a wall of now-meaningless downstream test results.
 | `tenant_resolution_failed` | `request` | No resolver matched (REQUIRED=True) |
 | `strict_mode_violation` | `model, queryset` | Before TenantNotSetError is raised |
 | `admin_bypass_activated` | `flag_var, using` | On entry to `admin_bypass()` |
+| `all_tenants_activated` | `tenant` (active at entry, or `None`) | On every entry to `all_tenants()`, including via `admin_bypass(orm=True)` |
 
 ---
 
