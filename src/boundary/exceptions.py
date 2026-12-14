@@ -81,3 +81,15 @@ class AdoptionRefusedError(BoundaryError):
     decide between excluding that model, splitting the operation, or
     supplying a backfill tenant.
     """
+
+
+class PathPolicyRefusedError(BoundaryError):
+    """CreateTenantPathPolicy refused a tenant path, naming the path and why (BR-RLS-023).
+
+    Raised when the path is deeper than two relation hops (refused when the
+    operation is constructed, so the migration module fails to load rather
+    than emitting a policy of unbounded cost), names the tenant field with no
+    hop at all, walks something other than a forward ForeignKey or
+    OneToOneField, or ends anywhere but a foreign key to the configured
+    tenant model's primary key. Every refusal happens before any DDL.
+    """
