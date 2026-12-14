@@ -11,6 +11,7 @@ the [settings reference](reference/settings.md).
 | I want to... | Go to |
 | --- | --- |
 | Build a multi-tenant app from scratch | [Build your first multi-tenant app](tutorial/first-multi-tenant-app.md) |
+| Harden a production deployment (roles, FORCE RLS, strict mode, shared cache) | [Configure boundary securely for production](how-to/configure-boundary-securely.md) |
 | Define the tenant model itself | [Set up a tenant model](how-to/set-up-a-tenant-model.md) |
 | Scope a model that reaches the tenant through a relation | [Scope a model through a relation](how-to/scope-models-through-a-relation.md) |
 | Scope a service or task that already holds the tenant | [Scope a function that holds the tenant](how-to/scope-a-function-that-holds-the-tenant.md) |
@@ -23,6 +24,7 @@ the [settings reference](reference/settings.md).
 | Enforce isolation at the database level | [Add RLS policies with migrations](how-to/add-rls-policies-with-migrations.md) |
 | Keep tenant context inside Celery tasks | [Run Celery tasks with tenant context](how-to/run-celery-tasks-with-tenant-context.md) |
 | Serve tenants from region-specific databases | [Deploy across multiple regions](how-to/deploy-multi-region.md) |
+| Give platform staff a cross-tenant Django admin | [Cross-tenant admin operations, step 7](how-to/cross-tenant-admin-operations.md#7-give-platform-staff-a-cross-tenant-django-admin) |
 | Safely operate across all tenants | [Run cross-tenant admin operations](how-to/cross-tenant-admin-operations.md) |
 | Create or delete tenants | [Provision and deprovision tenants](how-to/provision-and-deprovision-tenants.md) |
 | Understand why isolation has two layers | [Isolation layers and the threat model](explanation/isolation-layers.md) |

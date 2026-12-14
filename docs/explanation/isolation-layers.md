@@ -48,10 +48,10 @@ The three categories differ as follows:
 | `has_tenant_column()` | `True` | `False` | `False` |
 | ORM auto-filtering | Yes | Yes, on the path | No, ever |
 | `BOUNDARY_STRICT_MODE` applies | Yes | Yes | No |
-| RLS policy on its own table | Yes | No | Yes |
+| RLS policy on its own table | Yes | Opt-in, via `CreateTenantPathPolicy` (one or two hops) | Yes |
 | Non-PostgreSQL backend | ORM filtering only | ORM filtering only | No isolation at all |
 | `validate_cross_tenant_fks()` | Checks it | Skips it | Skips it |
-| Covered by `boundary.E006` | Yes | No | Yes |
+| Covered by `boundary.E006` | Yes | Only once a path policy exists on its table | Yes |
 | Covered by `boundary.E007` | No | No | Yes |
 
 **The asymmetry is deliberate and permanent, not a gap scheduled to be closed.** An adopted model declares no tenant field, so no manager can filter on one; `is_tenant_model()` and `has_tenant_column()` keep returning `False` for it, and adoption is not a fourth answer from those helpers. Three consequences follow directly, and they are the price of scoping a package you do not own:
