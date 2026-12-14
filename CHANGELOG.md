@@ -4,6 +4,99 @@ All notable changes to django-boundary are documented here.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
+### Added
+
+- **`boundary.context.all_tenants()`: lift `TenantManager`'s tenant filter for
+  a block** (issue #95, BR-CTX-012). Inside the block, `Model.objects` and
+  therefore `_default_manager` return every tenant's rows: with no tenant
+  active they do not raise `TenantNotSetError` under `BOUNDARY_STRICT_MODE`,
+  and with a tenant active they do not narrow to it. This is what Django's
+  admin needs for a cross-tenant staff console, since it reads
+  `_default_manager` directly for foreign-key form fields,
+  `RelatedFieldListFilter` choices, inline formsets' hidden pk fields and the
+  raw-id widget, none of which a `ModelAdmin` can override. The lift is held
+  in a `ContextVar` and reset by token, so it nests, is restored on an
+  exception and never reaches another request, thread or asyncio task. It
+  lifts reads only: auto-populate on save, `bulk_create()`, `bulk_update()`'s
+  ownership check and the `get_or_create()` injection still need a tenant.
+  It lifts the ORM layer only: RLS still applies until `admin_bypass()` is
+  entered as well.
+- **`boundary.context.orm_filter_lifted()`**, for a manager that reimplements
+  `get_queryset()` rather than calling `super()`, to honour the block.
+- **`admin_bypass(orm=True)`**: enters `admin_bypass()` and `all_tenants()` in
+  one call. The default, `orm=False`, is unchanged behaviour.
+- **`boundary.signals.all_tenants_activated`**, fired on every entry to
+  `all_tenants()` with the tenant active at entry (or `None`), for audit.
+- **`CreateTenantPathPolicy(model_name, tenant_path)`: opt-in RLS for
+  path-scoped models** (issue #73, BR-RLS-023, umbrella ADR-134 amending
+  ADR-115 D8). A `make_tenant_path_mixin` model's migration can now give its
+  table the same `boundary_tenant_isolation` and `boundary_admin_bypass`
+  policies a column-bearing table gets, with a predicate that walks the path
+  one foreign key at a time through `IN (SELECT ...)` subqueries, used for
+  both `USING` and `WITH CHECK`. Paths of one and two hops are supported. A
+  deeper path, a path with no hop, a hop that is not a forward `ForeignKey`
+  or `OneToOneField`, or a last segment that is not a foreign key to the
+  tenant model's primary key is refused with the new
+  `boundary.exceptions.PathPolicyRefusedError` before any DDL (a deeper path
+  when the migration module loads). Reversible, honours the router, and a
+  logged no-op off PostgreSQL like the other RLS operations. The ORM-only
+  contract stays the default: nothing changes for a path-scoped model whose
+  migration does not apply it.
+- **`boundary.E006` covers opted-in path-scoped tables.** A path-scoped
+  model whose table carries the `boundary_tenant_isolation` policy must have
+  RLS enabled and forced, or E006 reports it. One with no policy is ORM-only
+  by choice and is not reported, as before. `boundary.W009` covers the same
+  tables when `BOUNDARY_SET_DB_SESSION_VAR` is off.
+- **Docs**: a secure-configuration how-to
+  (`docs/how-to/configure-boundary-securely.md`: non-superuser role, FORCE
+  RLS, strict mode, shared resolver cache, `ATOMIC_REQUESTS`); the
+  cross-tenant admin how-to gains a staff Django admin recipe; the
+  relation-scoping how-to documents `CreateTenantPathPolicy`, its query-plan
+  cost and when to denormalise instead. Pages that existed but were missing
+  from the mkdocs nav are now in it.
+
+### Security
+
+- **Threat model** gains C17 (the path policy, falsified by the existing
+  ORM-only pin `tests/test_rls.py::TestPathScopedModelHasNoOwnRls`) and C18
+  (the ORM lift's scope, read-only behaviour and lack of database access),
+  each with its tests, and two accepted limits.
+- **`CHECKLIST.md`** at the repository root ticks readiness gates G1 to G6
+  with evidence and lists G7 (consumer proof on vendablyconnect.com) as
+  pending.
+
+### Decisions
+
+- `all_tenants()` and `admin_bypass()` stay two calls, with `orm=True` as a
+  convenience, so lifting the ORM layer never silently lifts RLS and each
+  lift has its own audit signal.
+- `all_tenants()` logs at INFO, not WARNING like `admin_bypass()`: its
+  intended caller enters it once per staff request, and the signal is the
+  audit seam.
+- `CreateTenantPathPolicy` takes the path as a required argument rather
+  than reading the model, because a historical model in migration state
+  does not carry `boundary_tenant_path`. It does not enable RLS itself; pair
+  it with `EnableRLS`, exactly as `CreateTenantPolicy` is paired.
+- `assert_rls_enforced()` is unchanged: path-scoped tables do not enter its
+  selection, so a consumer whose path-scoped tables stay ORM-only does not
+  start failing it.
+
+### Upgrading
+
+No behaviour changes on upgrade unless you opt in. Both features are
+additive: a project that does not call `all_tenants()` or
+`admin_bypass(orm=True)` filters exactly as before, and a path-scoped model
+whose migrations do not apply `CreateTenantPathPolicy` has no RLS policy,
+exactly as before. Two things to know if you do opt in:
+
+- After applying `CreateTenantPathPolicy`, apply `EnableRLS` to the same
+  model too, or `boundary.E006` reports the table at startup.
+- A manager that overrides `get_queryset()` without calling `super()`
+  keeps filtering inside `all_tenants()` until it checks
+  `orm_filter_lifted()`.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added
