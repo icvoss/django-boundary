@@ -16,7 +16,7 @@ Verified against 1.5.0.
 | G4 Disclosure | Done | [SECURITY.md](SECURITY.md): private reporting route, supported-versions table, coordinated disclosure with a 90-day embargo. |
 | G5 Coverage and speed | Done | Coverage floor of 90% on the full PostgreSQL leg: ci.yml job "Test (Python 3.12, Django 5.2)" and the rest of that matrix run `--cov-fail-under=90` (94% at 1.5.0). The whole PostgreSQL suite runs in under a minute locally; no slow password hashing is involved. |
 | G6 Docs | Done | Tutorial: [docs/tutorial/first-multi-tenant-app.md](docs/tutorial/first-multi-tenant-app.md). How-to for a secure configuration: [docs/how-to/configure-boundary-securely.md](docs/how-to/configure-boundary-securely.md) (non-superuser role, FORCE RLS, `BOUNDARY_STRICT_MODE`, shared resolver cache, `ATOMIC_REQUESTS`). Reference: [docs/reference/settings.md](docs/reference/settings.md) and the README's API, check and signal tables. [RELEASING.md](RELEASING.md) exists. All pages are in the [mkdocs.yml](mkdocs.yml) nav. |
-| G7 Consumer proof | **Pending**, owned by the coordinator | Install 1.5.0 by name on vendablyconnect.com with RLS forced and `ATOMIC_REQUESTS` both on and off, and run the cross-tenant read and the selection spoof as acceptance checks. Not something this repository can evidence; the coordinator records the result in the umbrella. |
+| G7 Consumer proof | **Passed 2026-12-16** | Install 1.5.0 by name on vendablyconnect.com with RLS forced and `ATOMIC_REQUESTS` both on and off, and run the cross-tenant read and the selection spoof as acceptance checks. Not something this repository can evidence; the coordinator records the result in the umbrella. Result: passed on vendablyconnect.com on 2026-12-16 (icvlocal.com bbf6f9b, release 20261216T113104Z); evidence in the umbrella [readiness plan](https://github.com/icvoss/icv-oss-umbrella/blob/main/docs/plans/identity-tenancy-production-readiness.md), section 0. |
 
 ## Definition of production ready (plan section 4)
 
@@ -24,8 +24,8 @@ Verified against 1.5.0.
    (Low) are closed by 1.4.0; no finding in section 2 is Critical or High
    for boundary.
 2. G1 to G6: ticked above.
-3. G7: pending (see above). Boundary is not declared production ready until
-   it passes.
+3. G7: passed on 2026-12-16 on vendablyconnect.com (see above and the
+   umbrella [readiness plan](https://github.com/icvoss/icv-oss-umbrella/blob/main/docs/plans/identity-tenancy-production-readiness.md), section 0).
 4. Scope: boundary's overlap O11 is deprecated with removal in the next major
    (`src/boundary/checks.py`, `_EXTERNAL_TENANT_CONTEXT_MIDDLEWARE`).
 5. ROADMAP.md and PACKAGES.md: umbrella documents, updated by the coordinator.
