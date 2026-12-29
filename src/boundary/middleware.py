@@ -14,7 +14,7 @@ from django.utils.module_loading import import_string
 
 from boundary.conf import boundary_settings
 from boundary.context import TenantContext
-from boundary.exceptions import TenantInactiveError, TenantResolutionError
+from boundary.exceptions import TenantInactiveError, TenantResolutionError, TransactionAbortedError
 from boundary.signals import tenant_resolution_failed, tenant_resolved
 
 logger = logging.getLogger("boundary.middleware")
@@ -118,11 +118,11 @@ class TenantMiddleware(MiddlewareMixin):
         # regardless of ATOMIC_REQUESTS, because the view has not started.
         # Opening our own atomic() here means the view's later
         # ATOMIC_REQUESTS wrap nests as a savepoint under it rather than
-        # being a separate top-level transaction; Django's atomic() nesting
-        # already handles that, and the "view's work commits or rolls back
-        # as a unit" contract is preserved because an unhandled exception in
-        # the view still unwinds through both the savepoint and this outer
-        # transaction. BOUNDARY_WRAP_ATOMIC=False is honoured by
+        # being a separate top-level transaction. An unhandled exception in
+        # the view rolls back that savepoint only: Django converts it to a
+        # 500 response before it reaches this middleware, so without
+        # ATOMIC_REQUESTS a view's writes before the exception are committed,
+        # exactly as in plain Django. BOUNDARY_WRAP_ATOMIC=False is honoured by
         # _ensure_atomic() itself (warn-and-no-op, matching the
         # already-documented behaviour TenantContext.using() relies on),
         # so this call needs no separate gate.
@@ -138,8 +138,25 @@ class TenantMiddleware(MiddlewareMixin):
         # every alias the variable is set on, then set it". That covers the
         # tenant's regional alias and every alias in BOUNDARY_DATABASES, not
         # only "default" (BR-CTX-009 step 4).
-        with TenantContext.using(tenant):
-            return self.get_response(request)
+        #
+        # using() raises TransactionAbortedError when the view swallowed a
+        # database error and the transaction can no longer commit
+        # (BR-CTX-013). A success response would claim writes that are gone,
+        # so it becomes a 500. An error response already reports a failure,
+        # and for an uncaught exception it is Django's report of the original
+        # error, so it is kept rather than masked.
+        response = None
+        try:
+            with TenantContext.using(tenant):
+                response = self.get_response(request)
+        except TransactionAbortedError:
+            if response is None or response.status_code < 400:
+                raise
+            logger.warning(
+                "Request transaction rolled back: a database error aborted it",
+                extra={"tenant_id": str(tenant.pk), "status_code": response.status_code},
+            )
+        return response
 
     def _handle_inactive_tenant(self, request, tenant, exc):
         """Return the response for an inactive tenant.

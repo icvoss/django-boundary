@@ -15,7 +15,7 @@ from typing import Any
 from django.db import connections
 
 from boundary.conf import boundary_settings
-from boundary.exceptions import AdminBypassNotActiveError, TenantNotSetError
+from boundary.exceptions import AdminBypassNotActiveError, TenantNotSetError, TransactionAbortedError
 
 logger = logging.getLogger("boundary.context")
 
@@ -127,6 +127,52 @@ def _is_postgresql(using: str = "default") -> bool:
         return False
 
 
+#: libpq's ``PQTRANS_INERROR``. psycopg 3 and psycopg2 both expose the
+#: transaction status as an integer with this value, so neither is imported.
+_TRANSACTION_IN_ERROR = 3
+
+
+def _is_transaction_aborted(connection) -> bool:
+    """Whether PostgreSQL will turn this connection's COMMIT into a ROLLBACK.
+
+    Read from the driver's local state, so it costs no round trip.
+    """
+    if connection.vendor != "postgresql" or connection.connection is None:
+        return False
+    return connection.connection.info.transaction_status == _TRANSACTION_IN_ERROR
+
+
+@contextmanager
+def _checked_atomic(using: str):
+    """``transaction.atomic()`` that refuses to lose writes silently (BR-CTX-013).
+
+    An error caught without a savepoint can doom the transaction in two ways,
+    and in both ``atomic()`` then rolls back without raising: PostgreSQL
+    aborts it when a statement fails, and Django marks it for rollback, on
+    every backend, when the write in ``save()`` fails. Django keeps that
+    exception in ``rollback_exc`` and never clears it, so it is compared with
+    the value on entry. A plain ``set_rollback(True)`` records no exception
+    and stays a silent rollback, because the caller asked for one.
+
+    The check runs only when the body finished normally, so an escaping
+    exception is never replaced.
+    """
+    from django.db import transaction
+
+    connection = connections[using]
+    previous_exc = connection.rollback_exc
+    with transaction.atomic(using=using):
+        yield
+        cause = connection.rollback_exc if connection.rollback_exc is not previous_exc else None
+        if _is_transaction_aborted(connection) or (connection.needs_rollback and cause is not None):
+            raise TransactionAbortedError(
+                f"An error during a database operation on alias {using!r} was caught without a "
+                "savepoint, so the surrounding transaction cannot be committed and its writes "
+                "are rolled back. Wrap the operation that may fail in transaction.atomic() and "
+                "catch the error outside that block."
+            ) from cause
+
+
 def _ensure_atomic(using: str = "default"):
     """Return a context manager that guarantees an active transaction.
 
@@ -142,6 +188,8 @@ def _ensure_atomic(using: str = "default"):
     This opens ``transaction.atomic(using=using)`` only when there is no
     ambient transaction already, so nested use inside a request or an
     existing ``atomic()`` block is a no-op (avoids an unnecessary savepoint).
+    A transaction opened here raises ``TransactionAbortedError`` rather than
+    let an aborted transaction pass for a commit (BR-CTX-013).
     Gated by ``BOUNDARY_WRAP_ATOMIC`` (default ``True``) so integrators who
     manage transactions explicitly can opt out, matching the setting
     ``TenantMiddleware`` already honours.
@@ -174,9 +222,7 @@ def _ensure_atomic(using: str = "default"):
         return nullcontext()
     if connection.in_atomic_block:
         return nullcontext()
-    from django.db import transaction
-
-    return transaction.atomic(using=using)
+    return _checked_atomic(using)
 
 
 class TenantContext:
