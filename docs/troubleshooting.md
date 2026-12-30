@@ -14,6 +14,7 @@ All boundary exceptions subclass `boundary.exceptions.BoundaryError`, so you can
 | HTTP 404 "Tenant not found" | No resolver matched the request and `BOUNDARY_REQUIRED` is on | Fix the resolver input (subdomain, header, session) or set `BOUNDARY_REQUIRED = False` |
 | HTTP 403 "Tenant is inactive" | Resolved tenant has `is_active = False` | Reactivate the tenant or expect this for suspended tenants |
 | `TenantNotFoundError` in a Celery task | Task header references a tenant pk that no longer exists | Configure dead-letter routing; do not retry (it is excluded from `autoretry_for`) |
+| `TransactionAbortedError` | A database error was caught without a savepoint, so the block's writes cannot be committed | Wrap the statement that may fail in `transaction.atomic()` and catch the error outside it. See [When a view catches a database error](explanation/how-resolution-works.md#when-a-view-catches-a-database-error) |
 | `RegionNotConfiguredError` | Active tenant's region is not in `BOUNDARY_REGIONS` | Add the region to `BOUNDARY_REGIONS` or correct the tenant's region value |
 | Queries return nothing | No tenant set, or wrong tenant set | Set the correct tenant in context before querying |
 | Data not isolated between tenants | `BOUNDARY_STRICT_MODE = False` and/or RLS not applied | Enable strict mode and add the `EnableRLS` migration operation |

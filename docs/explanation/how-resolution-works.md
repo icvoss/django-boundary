@@ -95,7 +95,23 @@ If you write your own middleware that picks a tenant, use the same call. See [En
 
 Earlier versions (0.5.3 and before) skipped this wrap whenever the default database already had `ATOMIC_REQUESTS = True`, on the assumption that Django's own ATOMIC_REQUESTS transaction would already cover `TenantContext.set()`. That assumption was wrong: Django's `ATOMIC_REQUESTS` wraps the *view* (`BaseHandler.make_view_atomic`), not the middleware chain, so at the point the middleware called `TenantContext.set()` no transaction had opened yet. The `set_config(..., true)` call was therefore transaction-local to nothing and silently discarded before the view's transaction ever began, leaving the PostgreSQL session variable empty while `TenantContext.get()` still reported the tenant correctly. Under `FORCE ROW LEVEL SECURITY` this fails closed (the policy evaluates against a NULL session variable and returns no rows), not as a data leak, but it silently disabled the RLS defence-in-depth layer for every request served with `ATOMIC_REQUESTS = True` on the default database. If you are upgrading from 0.5.3 or earlier and ran with `ATOMIC_REQUESTS = True`, your RLS policies were not seeing the tenant session variable during requests: application-level scoping (the tenant-aware manager, `TenantContext.require()`) was unaffected, but the database-level second line of defence was not applying. Upgrading resolves this with no configuration change required.
 
-With the fix, boundary's own transaction is what makes the session variable visible; when the view's `ATOMIC_REQUESTS` transaction later opens, it nests as a savepoint inside boundary's transaction, and an unhandled exception in the view still unwinds through both, so the view's work still commits or rolls back as a unit.
+With the fix, boundary's own transaction is what makes the session variable visible; when the view's `ATOMIC_REQUESTS` transaction later opens, it nests as a savepoint inside boundary's transaction, so an unhandled exception in the view rolls the view's work back to that savepoint. Without `ATOMIC_REQUESTS`, Django has already turned the exception into a 500 response by the time boundary's middleware sees it, so writes the view made before raising are committed, as they are in plain Django.
+
+### When a view catches a database error
+
+PostgreSQL aborts a whole transaction when one statement in it fails, and Django marks one for rollback when the write in `save()` fails. The transaction then ends in a rollback without reporting an error. Because boundary puts the request in a transaction, catch a database error outside a savepoint of its own:
+
+```python
+from django.db import IntegrityError, transaction
+
+try:
+    with transaction.atomic():
+        Coupon.objects.create(code=code)
+except IntegrityError:
+    ...  # the rest of the request's writes are safe
+```
+
+Without the inner `atomic()`, nothing the request wrote can be saved. Boundary raises `TransactionAbortedError` when such a request ends in a success or redirect response, so the client gets a 500 instead of a success for writes that were lost. A 4xx or 5xx response is kept, the request's writes are rolled back, and a warning is logged on `boundary.middleware`. `TenantContext.using()`, `admin_bypass()` and the Celery wrappers raise the same exception when they opened the transaction themselves. A deliberate `transaction.set_rollback(True)`, as in a dry run, is still a silent rollback.
 
 If `BOUNDARY_WRAP_ATOMIC` is `False`, `_ensure_atomic()` does not open a transaction; it logs a warning if none is already open, and the session variable will not survive past the next statement unless you wrap the request in your own transaction. If your project relies on RLS, keep `BOUNDARY_WRAP_ATOMIC` enabled, or wrap requests in your own `transaction.atomic()` if you disable it.
 

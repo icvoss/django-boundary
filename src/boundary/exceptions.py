@@ -93,3 +93,20 @@ class PathPolicyRefusedError(BoundaryError):
     OneToOneField, or ends anywhere but a foreign key to the configured
     tenant model's primary key. Every refusal happens before any DDL.
     """
+
+
+class TransactionAbortedError(BoundaryError):
+    """A block finished normally, but its transaction can no longer commit (BR-CTX-013).
+
+    PostgreSQL aborts a whole transaction when one statement in it fails, and
+    Django marks one for rollback when the write in ``save()`` fails. Code
+    that catches the error without its own ``transaction.atomic()`` carries
+    on, and the transaction is then rolled back without an error, so every
+    write in the block is lost while the caller sees success. Boundary opens
+    that transaction, often without the application having asked for one, so
+    it raises this instead.
+
+    The fix belongs where the error is caught: wrap the statement that may
+    fail in ``transaction.atomic()``, which confines the failure to a
+    savepoint.
+    """

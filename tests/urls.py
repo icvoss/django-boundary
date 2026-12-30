@@ -74,7 +74,39 @@ async def tenant_across_await(request):
     return HttpResponse(json.dumps(body), content_type="application/json")
 
 
+def swallow_db_error(request, status):
+    """Save a booking, swallow a duplicate-key error, then answer *status*.
+
+    BR-CTX-013 probe. The caught error leaves the PostgreSQL transaction
+    aborted, so the booking cannot be committed. ``?savepoint=1`` wraps the
+    failing statement in its own ``atomic()``, which is the correct form and
+    leaves the transaction healthy.
+    """
+    from contextlib import nullcontext
+
+    from boundary_testapp.models import Booking, Tenant
+    from django.db import IntegrityError, transaction
+
+    Booking.objects.create(court=77)
+    guard = transaction.atomic() if request.GET.get("savepoint") else nullcontext()
+    try:
+        with guard:
+            Tenant.objects.create(name="Duplicate", slug=TenantContext.get().slug)
+    except IntegrityError:
+        pass
+    return HttpResponse("saved", status=status)
+
+
+def uncaught_db_error(request):
+    """Let the duplicate-key error escape the view (BR-CTX-013 probe)."""
+    from boundary_testapp.models import Tenant
+
+    Tenant.objects.create(name="Duplicate", slug=TenantContext.get().slug)
+
+
 urlpatterns = [
+    path("swallow-db-error/<int:status>/", swallow_db_error, name="swallow-db-error"),
+    path("uncaught-db-error/", uncaught_db_error, name="uncaught-db-error"),
     path("tenant-across-await/", tenant_across_await, name="tenant-across-await"),
     path("report-session-var/", report_session_var, name="report-session-var"),
     path("report-session-var/<str:alias>/", report_session_var_on, name="report-session-var-on"),

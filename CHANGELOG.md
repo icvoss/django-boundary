@@ -4,6 +4,26 @@ All notable changes to django-boundary are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Writes are no longer lost silently when a database error is caught**
+  (BR-CTX-013). Boundary runs each tenant request, `TenantContext.using()`
+  block, `admin_bypass()` block and Celery task in a transaction. If code
+  inside caught an error such as an `IntegrityError` from `save()` or a query
+  without its own `transaction.atomic()`, that transaction was rolled back
+  without raising, so a view could answer 200 with every write discarded.
+  Boundary now raises the new `boundary.exceptions.TransactionAbortedError`,
+  chained to the original error where Django recorded it.
+
+  **Behaviour change on upgrade.** A request that caught such an error and
+  answered with a success or a redirect now returns a 500, including where it
+  had written nothing else. Wrap the statement that may fail in
+  `transaction.atomic()`. A 4xx or 5xx response is returned unchanged, its
+  writes are still rolled back, and a warning is now logged. Nothing changes
+  where the application opened the transaction itself.
+- Corrected the documentation on unhandled view exceptions: without
+  `ATOMIC_REQUESTS`, writes made before the exception are committed.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added
