@@ -2,7 +2,7 @@
 
 All notable changes to django-boundary are documented here.
 
-## [Unreleased]
+## [1.6.0] - 2026-12-30
 
 ### Fixed
 
